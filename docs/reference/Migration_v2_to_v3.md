@@ -107,9 +107,9 @@ The following files are no longer needed and can be removed:
 
 ## Preserved Features
 
-Everything else works the same:
+Everything else works the same, with one exception:
 
-- ✅ `ontos_config.py` - Your settings are preserved
+- ⚠️ `ontos_config.py` - No longer read since v5.0.3. Move `LOGS_DIR` to `logs_dir` under `[paths]` in `.ontos.toml`
 - ✅ Session logs and archives
 - ✅ Context map format
 - ✅ Frontmatter schema

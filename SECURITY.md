@@ -42,7 +42,9 @@ Project Ontos processes local markdown files via the `ontos` Python package. Key
 
 ### Code in the Project
 
-- Ontos does not load or run Python files from the project it reads. Versions before 5.0.3 ran `ontos_config.py`, or `.ontos/scripts/ontos_config.py`, if the project had one
+- The `ontos` command does not load or run Python files from the project it reads. Versions before 5.0.3 ran `ontos_config.py`, or `.ontos/scripts/ontos_config.py`, if the project had one
+- `python -m ontos` is different: Python looks in the current folder first, so it runs an `ontos.py` or `ontos/` it finds there. Use the installed `ontos` command in a repository you do not trust
+- A project can contain settings, links and a journal of an interrupted rename. Ontos does not follow these to write outside the project or into `.git`. Usage logging, if the project turns it on, only appends to a `.jsonl` file
 
 ### YAML Parsing
 
@@ -56,7 +58,7 @@ Project Ontos processes local markdown files via the `ontos` Python package. Key
 - **Read tools** — Read-only tools never modify workspace files, except `export_graph` with `export_to_file`, which creates a new `.json` file inside the workspace and never overwrites one
 - **Path validation** — All path parameters are validated to resolve within the workspace root. Path traversal outside the repo is rejected (`E_PATH_OUTSIDE_WORKSPACE`)
 - **Single workspace** — Each server instance is bound to one workspace at startup. Cross-workspace access is not possible
-- **Usage logging** — When `[mcp] usage_logging = true` in `.ontos.toml`, tool invocations are logged to `~/.config/ontos/usage.jsonl` (configurable). No document content is logged
+- **Usage logging** — When `[mcp] usage_logging = true` in `.ontos.toml`, tool invocations are logged to `~/.config/ontos/usage.jsonl` (configurable, `.jsonl` files only). No document content is logged
 - **Optional dependency surface** — MCP mode adds `mcp>=1.2` and `pydantic>=2.0`. These are not installed with the base package
 
 ### Best Practices for Users
