@@ -404,6 +404,8 @@ def _run_consolidate_command(options: ConsolidateOptions) -> Tuple[int, str]:
                 ctx.rollback()
                 continue
 
+            ctx.buffer_move(path, new_path)
+            ctx.check()
             if options.dry_run:
                 ctx.rollback()
                 planned.add(new_path)
@@ -412,7 +414,6 @@ def _run_consolidate_command(options: ConsolidateOptions) -> Tuple[int, str]:
                 continue
 
             archive_dir.mkdir(parents=True, exist_ok=True)
-            ctx.buffer_move(path, new_path)
             ctx.commit()
             output.success("Archived and recorded in decision_history.md")
             consolidated_count += 1

@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from ontos.core.context import SessionContext
+from ontos.core.context import FileChangedError, SessionContext
 from ontos.core.config import ConfigError
 from ontos.core.frontmatter import normalize_aliases, normalize_tags
 from ontos.core.frontmatter_edit import (
@@ -200,6 +200,8 @@ def retrofit_command(options: RetrofitOptions) -> int:
 
     try:
         modified_paths = ctx.commit()
+    except FileChangedError:
+        raise  # nothing was written, and the message says so
     except Exception as exc:
         _emit_error(
             options=options,

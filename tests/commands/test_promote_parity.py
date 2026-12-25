@@ -177,3 +177,32 @@ def test_promote_writes_each_answer_and_keeps_edits_made_meanwhile(
     assert "depends_on" in text
     assert text.endswith("New work.\n")
     assert "depends_on" not in second.read_text(encoding="utf-8")
+
+
+def test_promote_uses_the_header_as_it_is_now(tmp_path, monkeypatch, capsys):
+    from ontos.commands import promote
+
+    first, second = _two_drafts(tmp_path)
+    third = tmp_path / "docs" / "c.md"
+    third.write_text(second.read_text().replace("id: b", "id: c"), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    finished = "---\nid: b\ntype: atom\nstatus: active\ndepends_on: [a, c]\n---\n"
+    edited = "---\nid: c\ntype: atom\nstatus: draft\ndepends_on: [b]\n---\n"
+    prompts = []
+
+    def answer(prompt=""):
+        prompts.append(prompt)
+        if len(prompts) == 1:  # while the first document waits for an answer
+            second.write_text(finished, encoding="utf-8")
+        if len(prompts) == 3:  # during the questions about the third
+            third.write_text(edited, encoding="utf-8")
+        return "y" if "Promote" in prompt else "b"
+
+    monkeypatch.setattr("builtins.input", answer)
+
+    assert promote.promote_command(promote.PromoteOptions()) == 5
+
+    assert "depends_on" in first.read_text(encoding="utf-8")
+    assert second.read_text(encoding="utf-8") == finished
+    assert third.read_text(encoding="utf-8") == edited
+    assert "was edited meanwhile" in "".join(capsys.readouterr())

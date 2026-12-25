@@ -301,6 +301,23 @@ def test_markers_in_an_example_are_the_users_text(tmp_path, example):
     assert _update(path) == (0, f"Unchanged {path}")
 
 
+@pytest.mark.parametrize("fence", ["```", "~~~~"])
+def test_a_quoted_block_in_a_code_fence_is_the_users_text(tmp_path, fence):
+    start = INSTRUCTION_BLOCK.splitlines()[0]
+    example = f"{fence}md\n{start}\nOur own words.\n{BLOCK_END}\n{fence}\n"
+    path = _write(tmp_path / "AGENTS.md", f"# Mine\n\n{example}")
+
+    assert update_instruction_file(path, title="# T", connect=False)[0] == 0
+    assert _read(path) == f"# Mine\n\n{example}"
+
+    old_block = f"{start}\nold\n{BLOCK_END}\n"
+    _write(path, f"{old_block}\n{example}\n```\nnever closed\n")
+    assert _update(path)[0] == 0
+    assert _read(path) == (
+        f"{INSTRUCTION_BLOCK}\n\n{example}\n```\nnever closed\n"
+    )
+
+
 def test_a_small_heading_the_user_added_survives_conversion(tmp_path):
     section = "#### Deploys\n\nAsk before deploying.\n\n| A |\n|---|\n| 1 |"
     text = GENERATED_AGENTS.replace("## Core Invariants", f"{section}\n\n## Core Invariants")

@@ -205,6 +205,7 @@ def _run_migrate_command(options: MigrateOptions) -> Tuple[int, str]:
     
     ctx = SessionContext.from_repo(root)
     migrated_count = 0
+    migrated: List[str] = []
     
     for f, schema in needs_migration:
         try:
@@ -226,7 +227,7 @@ def _run_migrate_command(options: MigrateOptions) -> Tuple[int, str]:
             )
             
             ctx.buffer_write(f, new_content, expected=original)
-            output.success(f"Migrated: {f} → ontos_schema: {schema}")
+            migrated.append(f"Migrated: {f} → ontos_schema: {schema}")
             migrated_count += 1
         except Exception as e:
             output.error(f"Error migrating {f}: {e}")
@@ -238,6 +239,8 @@ def _run_migrate_command(options: MigrateOptions) -> Tuple[int, str]:
         except Exception as exc:
             output.error(f"Failed to commit migration: {exc}")
             return 5, f"Commit failed: {exc}"
+        for line in migrated:
+            output.success(line)
 
     action = 'Would migrate' if options.dry_run else 'Migrated'
     output.info(f"\n{action} {migrated_count} file(s).")

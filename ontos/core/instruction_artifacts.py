@@ -24,6 +24,11 @@ from ontos.core.paths import is_inside
 
 _BLOCK_START_RE = re.compile(r"(?m)^<!-- ontos:start\b[^\r\n]*-->(?=[ \t]*\r?$)")
 _BLOCK_END_RE = re.compile(rf"(?m)^{re.escape(BLOCK_END)}(?=[ \t]*\r?$)")
+# A fenced code block that is closed. Markers inside it are an example.
+_FENCE_RE = re.compile(
+    r"(?ms)^ {0,3}(`{3,}(?!`)|~{3,}(?!~))[^`\r\n]*\r?\n"
+    r"(?:.*?\n)?? {0,3}\1[`~]*[ \t]*\r?$"
+)
 # Ontos writes this inside its start marker. It tells the block apart from a
 # pair of markers that the user wrote as an example.
 _BLOCK_NOTICE = "Ontos rewrites this block"
@@ -264,8 +269,17 @@ def _classify(text: str) -> InstructionFileState:
 
 def _find_blocks(text: str) -> Tuple[List[Tuple[int, int]], bool]:
     """Locate the Ontos blocks, and say whether a marker has no partner."""
-    starts = list(_BLOCK_START_RE.finditer(text))
-    markers = sorted([*starts, *_BLOCK_END_RE.finditer(text)], key=lambda m: m.start())
+    fences = [fence.span() for fence in _FENCE_RE.finditer(text)]
+
+    def find(pattern: re.Pattern) -> List[re.Match]:
+        return [
+            match
+            for match in pattern.finditer(text)
+            if not any(start < match.start() < end for start, end in fences)
+        ]
+
+    starts = find(_BLOCK_START_RE)
+    markers = sorted([*starts, *find(_BLOCK_END_RE)], key=lambda m: m.start())
     blocks = []
     opened = None
     has_loose_marker = False

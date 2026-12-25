@@ -19,7 +19,12 @@ from ontos.core.curation import (
 )
 from ontos.core.context import SessionContext
 from ontos.io.config import load_project_config
-from ontos.io.files import find_project_root, load_documents, load_frontmatter
+from ontos.io.files import (
+    find_project_root,
+    load_document,
+    load_documents,
+    load_frontmatter,
+)
 from ontos.io.scan_scope import collect_scoped_documents, resolve_scan_scope
 from ontos.io.yaml import parse_frontmatter_content
 from ontos.ui.output import OutputHandler
@@ -129,6 +134,12 @@ def apply_promotion(
     """Apply promotion to a document."""
     try:
         content = read_utf8_for_mutation(filepath)
+        if load_document(filepath, parse_frontmatter_content).frontmatter != frontmatter:
+            output.error(
+                f"The header of {filepath} was edited meanwhile. It was left as it "
+                "is; run the command again."
+            )
+            return False
         new_fm, summary_seed = promote_to_full(
             frontmatter,
             depends_on=depends_on,
@@ -269,7 +280,16 @@ def _run_promote_command(options: PromoteOptions) -> Tuple[int, str]:
 
     # 5. Interactive Mode
     output.info(f"Found {len(promotable)} document(s) at L0/L1")
-    for f, fm, info in promotable:
+    for f, _, _ in promotable:
+        # It may have been edited during the questions about earlier documents.
+        try:
+            fm = load_document(f, parse_frontmatter_content).frontmatter
+        except (OSError, ValueError) as exc:
+            output.warning(f"Skipping {f}: {exc}")
+            continue
+        info = get_curation_info(fm)
+        if info.level >= CurationLevel.FULL:
+            continue
         doc_id = fm.get('id', 'unknown')
         doc_type = fm.get('type', 'unknown')
         

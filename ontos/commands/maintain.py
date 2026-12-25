@@ -743,13 +743,17 @@ def _task_sync_agents(ctx: MaintainContext) -> TaskResult:
         generate_agents_files,
         inspect_instruction_file,
     )
+    from ontos.core.paths import is_inside
 
     agents_file = ctx.repo_root / "AGENTS.md"
     state = inspect_instruction_file(agents_file)
     if state is not InstructionFileState.DAMAGED and not os.access(agents_file, os.W_OK):
         return _warn("AGENTS.md is out of date, but it is read-only.")
-    # A damaged file is never changed, so report it the same way either time.
-    if not ctx.options.changes_files and state is not InstructionFileState.DAMAGED:
+    # These files are never changed, so report them the same way either time.
+    refused = state is InstructionFileState.DAMAGED or not is_inside(
+        agents_file, ctx.repo_root
+    )
+    if not ctx.options.changes_files and not refused:
         if state is InstructionFileState.GENERATED:
             message = (
                 "Would convert AGENTS.md so that Ontos only manages its own block, "

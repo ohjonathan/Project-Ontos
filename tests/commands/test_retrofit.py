@@ -725,3 +725,33 @@ def test_retrofit_second_run_is_idempotent(tmp_path: Path):
     assert second.returncode == 0
     payload = json.loads(second.stdout)
     assert payload["data"]["summary"]["planned_files"] == 0
+
+
+def test_retrofit_says_that_nothing_was_changed_after_an_edit(
+    tmp_path: Path, monkeypatch, capsys
+):
+    from ontos.cli import main
+    from ontos.core.context import SessionContext
+
+    _init_repo(tmp_path)
+    doc = tmp_path / "docs" / "a.md"
+    _write_doc(doc, "a", concepts=["one"])
+    _init_git_repo(tmp_path)
+    commit = SessionContext.commit
+
+    def edit_then_commit(ctx):
+        with doc.open("a", encoding="utf-8") as handle:
+            handle.write("New work.\n")
+        return commit(ctx)
+
+    monkeypatch.setattr(SessionContext, "commit", edit_then_commit)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["ontos", "--json", "retrofit", "--obsidian", "--apply"])
+
+    assert main() == 2
+
+    shown = capsys.readouterr().out
+    assert json.loads(shown)["error"]["code"] == "E_FILE_CHANGED"
+    assert "partially updated" not in shown
+    assert doc.read_text(encoding="utf-8").endswith("New work.\n")
+    assert "tags:" not in doc.read_text(encoding="utf-8")

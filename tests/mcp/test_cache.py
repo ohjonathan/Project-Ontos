@@ -270,3 +270,44 @@ def test_broken_settings_are_named_and_the_server_recovers(tmp_path):
 
     settings.write_text(original, encoding="utf-8")
     assert cache.get_fresh_snapshot().documents
+
+
+def test_settings_that_cannot_be_scanned_do_not_outlast_their_repair(
+    tmp_path, monkeypatch
+):
+    root = create_workspace(tmp_path)
+    cache = build_cache(root)
+    settings = root / ".ontos.toml"
+    original = settings.read_text(encoding="utf-8")
+
+    settings.write_text(
+        f"[scanning]\nscan_paths = ['{'x' * 300}']\n", encoding="utf-8"
+    )
+    with pytest.raises(OSError):
+        cache.get_fresh_snapshot()
+
+    settings.write_text(original, encoding="utf-8")
+    assert cache.get_fresh_snapshot().documents
+
+
+def test_settings_saved_during_a_rebuild_are_noticed(tmp_path, monkeypatch):
+    from ontos.mcp import cache as cache_module
+
+    root = create_workspace(tmp_path)
+    cache = build_cache(root)
+    write_file(root / "specs/q.md", "---\nid: q\ntype: atom\n---\n")
+    write_file(root / "docs/new.md", "---\nid: new\ntype: atom\n---\n")
+    create_snapshot = cache_module.create_snapshot
+
+    def save_settings_meanwhile(**kwargs):
+        snapshot = create_snapshot(**kwargs)
+        (root / ".ontos.toml").write_text(
+            "[scanning]\nscan_paths = ['docs', 'specs']\n", encoding="utf-8"
+        )
+        return snapshot
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cache_module, "create_snapshot", save_settings_meanwhile)
+        assert "new" in cache.get_fresh_snapshot().documents
+
+    assert "q" in cache.get_fresh_snapshot().documents

@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
+from ontos.core.paths import is_inside
+
 try:
     import tomli_w
 except ImportError:  # pragma: no cover - exercised once dependency is installed
@@ -324,6 +326,10 @@ def validate_config_path_scope(
             "config_path resolves outside expected scope (possible symlink): "
             f"{config_path} -> {resolved_path} (expected root: {scope_root})",
         ) from exc
+    if scope == "project" and not is_inside(config_path, scope_root):
+        raise MCPConfigScopeError(
+            "invalid_scope", f"config_path leads into .git: {config_path}"
+        )
 
 
 def upsert_named_server_entry(
@@ -415,6 +421,9 @@ def probe_mcp_initialize(command: str, args: List[str], *, timeout: int = 15) ->
     ``ontos.py`` from the project that is being checked.
     """
     payload = json.dumps(INITIALIZE_REQUEST) + "\n"
+    if os.path.dirname(command):
+        # Keep links as they are: .venv/bin/python only works by that name.
+        command = os.path.abspath(command)
 
     try:
         with tempfile.TemporaryDirectory() as empty_folder:

@@ -158,17 +158,18 @@ def activate(
     ``list_validation_warnings`` tool instead.
     """
     _enforce_workspace_scope(cache, workspace_id)
+    view = cache.get_fresh_view()
     version_issue = required_version_incompatibility(
-        cache.config.ontos.required_version,
+        view.config.ontos.required_version,
         ontos.__version__,
     )
     if version_issue:
         setattr(cache, "activation_performed", False)
         return {
             "status": "not_usable",
-            "workspace": cache.workspace_root.name,
-            "workspace_path": str(cache.workspace_root),
-            "doc_count": cache.canonical_view.total_count,
+            "workspace": view.workspace_root.name,
+            "workspace_path": str(view.workspace_root),
+            "doc_count": view.canonical_view.total_count,
             "loaded_ids": [],
             "recommendation": (
                 "halt; retry activation with a compatible Ontos installation"
@@ -188,7 +189,6 @@ def activate(
             "use the list_validation_warnings tool for full records.",
             code="E_INVALID_WARNINGS_MODE",
         )
-    view = cache.get_fresh_view()
     setattr(cache, "activation_performed", True)
     records = _normalize_warnings(
         view.snapshot.validation_result,

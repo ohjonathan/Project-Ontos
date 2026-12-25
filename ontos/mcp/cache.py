@@ -147,7 +147,10 @@ class SnapshotCache:
         self._publish_state(self._materialize_state(snapshot, revision))
 
     def _build_replacement_state(self, revision: int) -> SnapshotCacheState:
-        self.config = current_config(self.workspace_root)
+        # Taken before the files are read: the next call then notices a change
+        # that is saved meanwhile.
+        inputs = self._validation_input_fingerprints()
+        config = current_config(self.workspace_root)
         snapshot = create_snapshot(
             root=self.workspace_root,
             include_content=True,
@@ -155,7 +158,10 @@ class SnapshotCache:
             git_commit_provider=self._git_commit_provider,
             scope=None,
         )
-        return self._materialize_state(snapshot, revision)
+        state = self._materialize_state(snapshot, revision)
+        state.fingerprints.update(inputs)
+        self.config = config
+        return state
 
     def _materialize_state(self, snapshot: DocumentSnapshot, revision: int) -> SnapshotCacheState:
         tracked_doc_keys: Set[str] = set()

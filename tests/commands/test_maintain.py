@@ -759,6 +759,23 @@ def test_promote_check_excludes_non_ready_from_ready_count(tmp_path, monkeypatch
 
 
 
+def test_sync_agents_preview_reports_a_file_outside_the_project(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    _init_project(project)
+    outside = tmp_path / "shared.md"
+    outside.write_text(
+        "<!-- ontos:start - Ontos rewrites this block. -->\nold\n<!-- ontos:end -->\n",
+        encoding="utf-8",
+    )
+    (project / "AGENTS.md").symlink_to(outside)
+
+    for options in ({}, {"apply": True}):
+        result = _task_sync_agents(_build_context(project, **options))
+        assert (result.status, result.changes) == ("failed", [])
+        assert "must be within" in result.message
+
+
 def test_check_links_task_reports_unallowlisted_file_dependencies(tmp_path):
     """(#140 review) Exit 1 caused by unallowlisted file deps must name the
     cause in the message and list the offending deps in details."""

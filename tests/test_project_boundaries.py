@@ -64,13 +64,14 @@ def test_context_map_setting_cannot_name_a_file_in_git(
         ("AGENTS.md", ["agents"]),
         ("CLAUDE.md", ["export", "claude"]),
         (".ontos/environment.md", ["env", "--write", "--force"]),
+        (".cursor", ["mcp", "install", "--client", "cursor", "--scope", "project"]),
     ],
 )
 def test_linked_files_cannot_lead_into_git(project, monkeypatch, link, command):
     (project / ".ontos.toml").write_text("[ontos]\nversion = '5.0'\n")
     path = project / link
     path.parent.mkdir(exist_ok=True)
-    path.symlink_to(project / ".git" / "config")
+    path.symlink_to(project / ".git" / ("config" if path.suffix else ""))
     before = _files(project / ".git")
 
     assert _run(project, monkeypatch, *command) == 2
@@ -135,3 +136,15 @@ def test_checking_an_mcp_entry_does_not_run_code_from_the_project(
     probe_mcp_initialize(sys.executable, ["-m", "ontos", "--version"])
 
     assert not (project / "ran").exists()
+
+
+def test_checking_an_mcp_entry_accepts_a_command_in_the_project(project, monkeypatch):
+    launcher = project / "bin" / "serve"
+    launcher.parent.mkdir()
+    launcher.write_text(
+        "#!/bin/sh\necho '{\"result\": {\"serverInfo\": {}}}'\n"
+    )
+    launcher.chmod(0o755)
+    monkeypatch.chdir(project)
+
+    assert probe_mcp_initialize("bin/serve", []).ok

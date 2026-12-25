@@ -63,7 +63,7 @@ from ontos.core.locking import (
 )
 from ontos.core.paths import is_git_internal, is_inside
 from ontos.core.schema import serialize_frontmatter, validate_document_id
-from ontos.io.files import matches_skip_pattern
+from ontos.io.files import is_transient_markdown, matches_skip_pattern
 from ontos.io.scan_scope import ScanScope, build_scope_roots, load_all_documents
 from ontos.io.yaml import parse_frontmatter_content
 from ontos.mcp._validation import resolve_workspace_slug, validate_workspace_id
@@ -460,9 +460,9 @@ def _scaffold_document_impl(
             code="E_FILE_EXISTS",
         )
 
-    if resolved.name.startswith("."):
+    if is_transient_markdown(resolved):
         raise OntosUserError(
-            f"{path} is a hidden file, so Ontos would never read it. "
+            "Ontos does not read files whose name starts with . or #. "
             "Choose another name.",
             code="E_INVALID_PATH",
         )

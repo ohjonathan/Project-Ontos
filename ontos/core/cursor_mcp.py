@@ -291,7 +291,10 @@ def inspect_cursor_ontos_config(
             scope=scope,
             code="probe_failed",
             ok=False,
-            message=f"Cursor {scope} Ontos entry failed a direct MCP initialize probe",
+            message=(
+                f"Cursor {scope} Ontos entry failed a direct MCP initialize probe, "
+                "which ran outside the project folder"
+            ),
             details=probe.details or probe.message,
             config_path=config_path,
             file_present=True,

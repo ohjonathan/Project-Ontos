@@ -938,7 +938,8 @@ def test_scaffold_does_not_reuse_an_id_from_another_scope(tmp_path):
     assert refused.structuredContent["error"]["error_code"] == "E_DUPLICATE_ID"
 
 
-def test_scaffold_refuses_a_name_that_ontos_never_reads(tmp_path):
+@pytest.mark.parametrize("name", [".notes.md", "#1-plan.md"])
+def test_scaffold_refuses_a_name_that_ontos_never_reads(tmp_path, name):
     from ontos.mcp import writes as write_impl
 
     root = create_workspace(tmp_path)
@@ -947,9 +948,9 @@ def test_scaffold_refuses_a_name_that_ontos_never_reads(tmp_path):
         build_cache(root),
         portfolio_index=None,
         read_only=False,
-        path="docs/.notes.md",
+        path=f"docs/{name}",
         content="",
     )
 
     assert result.structuredContent["error"]["error_code"] == "E_INVALID_PATH"
-    assert not (root / "docs" / ".notes.md").exists()
+    assert not (root / "docs" / name).exists()

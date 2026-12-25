@@ -728,3 +728,24 @@ def test_consolidate_preview_reports_a_history_it_cannot_extend(tmp_path, monkey
     assert preview == applied == 5
     assert "decision_history.md" in message
     assert not (project_root / "docs" / "archive").exists()
+
+
+def test_consolidate_preview_reports_a_linked_logs_folder(tmp_path, monkeypatch):
+    project_root = _write_user_project(tmp_path)
+    logs = project_root / "docs" / "logs"
+    logs.rmdir()
+    _write_log(project_root, 1, logs_dir=project_root / "journal")
+    logs.symlink_to(project_root / "journal", target_is_directory=True)
+    monkeypatch.chdir(project_root)
+    options = dict(by_age=True, days=0, all=True, quiet=True)
+
+    results = [
+        consolidate_module._run_consolidate_command(
+            consolidate_module.ConsolidateOptions(dry_run=dry_run, **options)
+        )[0]
+        for dry_run in (True, False)
+    ]
+
+    assert results == [5, 5]
+    assert len(list((project_root / "journal").glob("*.md"))) == 1
+    assert not (project_root / "docs" / "archive").exists()
