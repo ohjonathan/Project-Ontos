@@ -243,10 +243,28 @@ def _restore(
 
     # Check every entry before writing any of them.
     entries, staging_token = _read_journal(root, journal)
+    paths = [entry.path for entry in entries]
+    not_replaced: Set[Path] = set()
     if staging_token is not None:
-        _put_back_moved_files(entries, staging_token)
+        not_replaced = _put_back_moved_files(paths, staging_token)
     states = [entry.state() for entry in entries]
-    undo = always_undo or _FileState.ORIGINAL in states
+    if any(
+        entry.new_sha256 is None and state is not _FileState.ORIGINAL
+        for entry, state in zip(entries, states)
+    ):
+        unclear = [
+            path for path, state in zip(paths, states)
+            if state is not _FileState.ORIGINAL
+        ]
+        raise OntosUserError(
+            "A rename by an older version of Ontos was interrupted. Ontos cannot "
+            "tell whether these files were edited since, so it left them alone: "
+            f"{_name_some(unclear, root)}. Check which ID they use, delete "
+            f"{JOURNAL_RELATIVE_PATH.as_posix()} and the hidden .tmp and .bak files "
+            "next to your documents, then run the rename again.",
+            code="E_RENAME_INTERRUPTED",
+        )
+    undo = always_undo or bool(not_replaced) or _FileState.ORIGINAL in states
 
     restored: List[Path] = []
     changed: List[Path] = []
@@ -267,9 +285,7 @@ def _restore(
             changed.append(entry.path)
 
     if staging_token is not None:
-        _cleanup_staging_artifacts(
-            [entry.path for entry in entries], staging_token=staging_token
-        )
+        _cleanup_staging_artifacts(paths, staging_token=staging_token)
     journal.unlink()
     _fsync_directory(journal.parent)
     return restored, changed
@@ -288,13 +304,26 @@ def _put_back(entry: _JournalEntry, token: str) -> _FileState:
         temp.unlink(missing_ok=True)
 
 
-def _put_back_moved_files(entries: Sequence[_JournalEntry], token: str) -> None:
-    """Return files that a crash left only under their hidden backup name."""
-    for path in [entry.path for entry in entries if not entry.path.exists()]:
-        for backup in _staging_artifacts([path], token):
-            if backup.suffix == ".bak" and backup.stat().st_size:
-                os.replace(backup, path)
-                break
+def _put_back_moved_files(paths: Sequence[Path], token: str) -> Set[Path]:
+    """Restore files that a crash left only under their hidden backup name.
+
+    Returns the files that the rename had not replaced yet: their staged new
+    version still exists. A missing file without one had been replaced, so
+    someone else moved or deleted it.
+    """
+    staged: Set[Path] = set()
+    backups: Dict[Path, Path] = {}
+    for artifact in _staging_artifacts(paths, token):
+        name = artifact.name.split(f".{token}.")[0][1:]
+        path = artifact.with_name(name)
+        if artifact.suffix == ".tmp":
+            staged.add(path)
+        elif artifact.stat().st_size:
+            backups[path] = artifact
+    for path in staged & set(backups):
+        if not path.exists():
+            os.replace(backups[path], path)
+    return staged
 
 
 def _journal_error(problem: str) -> OntosUserError:

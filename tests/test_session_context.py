@@ -812,6 +812,76 @@ class TestSessionContext:
         assert outside.read_text(encoding="utf-8") == "external sentinel"
         assert not list(tmp_path.glob(".*.tmp"))
 
+    @staticmethod
+    def _three_writes(root):
+        ctx = SessionContext(repo_root=root, config={})
+        docs = [root / name for name in ("a.md", "b.md", "c.md")]
+        for doc in docs:
+            doc.write_text("old", encoding="utf-8")
+            ctx.buffer_write(doc, "new", expected="old")
+        return ctx, docs
+
+    def test_interruption_after_the_last_write_deletes_nothing(
+        self, tmp_path, monkeypatch
+    ):
+        ctx, docs = self._three_writes(tmp_path)
+        real_unlink = SessionContext._unlink_entry
+        removed = []
+
+        def interrupt_second(anchor, name, *, missing_ok):  # noqa: ANN001
+            removed.append(name)
+            if len(removed) == 2:
+                raise KeyboardInterrupt
+            real_unlink(anchor, name, missing_ok=missing_ok)
+
+        monkeypatch.setattr(
+            SessionContext, "_unlink_entry", staticmethod(interrupt_second)
+        )
+
+        with pytest.raises(KeyboardInterrupt):
+            ctx.commit()
+
+        assert [doc.read_text(encoding="utf-8") for doc in docs] == ["new"] * 3
+        assert not list(tmp_path.glob(".*.bak"))
+
+    @pytest.mark.parametrize("fails", [False, True])
+    def test_missing_backup_never_costs_a_file(self, tmp_path, monkeypatch, fails):
+        ctx, docs = self._three_writes(tmp_path)
+
+        def lose_a_backup(_lock_path):  # noqa: ANN001
+            next(tmp_path.glob(".a.md.*.bak")).unlink()
+            if fails:
+                raise RuntimeError("lock was replaced")
+
+        monkeypatch.setattr(ctx, "_verify_held_lock", lose_a_backup)
+
+        if fails:
+            with pytest.raises(RuntimeError, match="lock was replaced"):
+                ctx.commit()
+            assert "its recovery backup is gone" in ctx.errors[-1]
+        else:
+            ctx.commit()
+
+        rest = "old" if fails else "new"
+        assert [doc.read_text(encoding="utf-8") for doc in docs] == ["new", rest, rest]
+
+    def test_interruption_right_after_a_write_is_undone(self, tmp_path, monkeypatch):
+        ctx, docs = self._three_writes(tmp_path)
+        real_replace = os.replace
+
+        def replace_then_interrupt(source, target, **kwargs):  # noqa: ANN001
+            real_replace(source, target, **kwargs)
+            if str(source).endswith(".tmp") and Path(target).name == "b.md":
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr(context_module.os, "replace", replace_then_interrupt)
+
+        with pytest.raises(KeyboardInterrupt):
+            ctx.commit()
+
+        assert [doc.read_text(encoding="utf-8") for doc in docs] == ["old"] * 3
+        assert [path.name for path in tmp_path.glob(".*.*.*")] == []
+
     @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
     def test_commit_preserves_existing_file_mode(self, tmp_path):
         target = tmp_path / "doc.md"

@@ -114,7 +114,7 @@ def test_duplicate_destinations_are_rejected_before_journal_write(tmp_path: Path
 
 
 @pytest.mark.parametrize("schema_version", [1, 2])
-def test_older_journal_is_recovered_only_when_nothing_would_be_lost(
+def test_older_journal_does_not_say_whether_a_file_was_edited(
     tmp_path: Path, schema_version: int
 ) -> None:
     """Older journals do not say what the renamed file looks like."""
@@ -133,10 +133,14 @@ def test_older_journal_is_recovered_only_when_nothing_would_be_lost(
     transaction.journal.write_text(json.dumps(payload), encoding="utf-8")
     doc.write_bytes(b"after\n")
 
-    with pytest.raises(OntosUserError, match="docs/doc.md"):
+    with pytest.raises(OntosUserError, match="older version.*docs/doc.md"):
         recover_rename_transaction(tmp_path)
 
     assert doc.read_bytes() == b"after\n"
+    assert transaction.journal.exists()
+
+    doc.write_bytes(b"before\n")
+    assert recover_rename_transaction(tmp_path) == []
     assert not transaction.journal.exists()
 
 
@@ -265,12 +269,79 @@ def test_rename_that_had_finished_is_not_undone(tmp_path: Path) -> None:
 def test_file_left_only_under_its_backup_name_is_put_back(tmp_path: Path) -> None:
     transaction, (doc, _) = _start_rename(tmp_path, "doc.md", "waiting.md")
     doc.write_bytes(b"saved just before the crash\n")
-    doc.rename(tmp_path / f".doc.md.{transaction.staging_token}.{'1' * 24}.bak")
+    hidden = f".doc.md.{transaction.staging_token}.{'1' * 24}"
+    doc.rename(tmp_path / f"{hidden}.bak")
+    (tmp_path / f"{hidden}.tmp").write_bytes(b"after\n")
 
     with pytest.raises(OntosUserError, match="doc.md"):
         recover_rename_transaction(tmp_path)
 
     assert doc.read_bytes() == b"saved just before the crash\n"
+    assert not list(tmp_path.glob(".doc.md.*"))
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_file_deleted_after_its_rename_does_not_come_back(
+    tmp_path: Path, running: bool
+) -> None:
+    transaction, (doc, other) = _start_rename(tmp_path, "doc.md", "other.md")
+    backup = tmp_path / f".doc.md.{transaction.staging_token}.{'1' * 24}.bak"
+    doc.rename(backup)  # replaced by the rename, then deleted by the user
+    other.write_bytes(b"after\n")
+
+    if running:
+        assert "doc.md" in transaction.rollback()
+    else:
+        with pytest.raises(OntosUserError, match="doc.md"):
+            recover_rename_transaction(tmp_path)
+
+    assert not doc.exists()
+    assert not backup.exists()
+    # Only the rename that is still running is undone. The other had finished.
+    assert other.read_bytes() == (b"before\n" if running else b"after\n")
+
+
+def test_half_finished_rename_is_undone_when_the_waiting_file_was_edited(
+    tmp_path: Path,
+) -> None:
+    transaction, (doc, waiting) = _start_rename(tmp_path, "doc.md", "waiting.md")
+    doc.write_bytes(b"after\n")
+    waiting.write_bytes(b"before\nnew work\n")
+    staged = tmp_path / f".waiting.md.{transaction.staging_token}.{'1' * 24}.tmp"
+    staged.write_bytes(b"after\n")
+
+    with pytest.raises(OntosUserError, match="now undone.*waiting.md"):
+        recover_rename_transaction(tmp_path)
+
+    assert doc.read_bytes() == b"before\n"
+    assert waiting.read_bytes() == b"before\nnew work\n"
+    assert not staged.exists()
+
+
+def test_file_that_the_commit_could_not_put_back_is_restored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transaction, (doc,) = _start_rename(tmp_path, "doc.md")
+    ctx = SessionContext(
+        repo_root=tmp_path, config={}, staging_token=transaction.staging_token
+    )
+    ctx.buffer_write(doc, "after\n", expected="before\n")
+    real_replace = os.replace
+
+    def only_make_the_backup(source: str, target: str, **kwargs: object) -> None:
+        if not str(target).endswith(".bak"):
+            raise OSError("disk error")
+        real_replace(source, target, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", only_make_the_backup)
+        with pytest.raises(OSError, match="disk error"):
+            ctx.commit()
+    assert not doc.exists()
+
+    assert transaction.rollback() == "Nothing was changed; run the rename again."
+
+    assert doc.read_bytes() == b"before\n"
     assert not list(tmp_path.glob(".doc.md.*"))
 
 
