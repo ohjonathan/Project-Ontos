@@ -30,7 +30,7 @@
 - [Best Practices](#best-practices)
 - [What Ontos Is NOT](#what-ontos-is-not)
 - [FAQ](#faq)
-- [Roadmap](#roadmap)
+- [Versions](#versions)
 - [Documentation](#documentation)
 - [Feedback](#feedback)
 - [License](#license)
@@ -498,7 +498,7 @@ The server binds to one **primary workspace** (the `cwd` or `--workspace` path).
 Calling a core tool with a `workspace_id` that doesn't match the primary workspace returns `E_CROSS_WORKSPACE_NOT_SUPPORTED`. This is a deliberate safety boundary. To read another project's documents, change your `cwd` or run a second `ontos serve` instance.
 
 > [!NOTE]
-> Cross-workspace document reads and writes are not supported in v5.0.1.
+> Cross-workspace document reads and writes are not supported.
 
 #### Example Workflow
 
@@ -602,30 +602,21 @@ Version 3 is when Ontos became public. The earlier versions live on in the desig
 
 ---
 
-## Roadmap
+## Versions
 
-| Version | Status | Highlights |
-|---------|--------|------------|
-| **v5.0.1** | Release candidate | Patch-safe audit tail, neutral portfolio defaults, consistent retention, exact-artifact TestPyPI gate, decision-history self-heal |
-| **v5.0.0** | Current release | Schema-4 command results, exit taxonomy, canonical dispatch, durable rename recovery |
-| **v4.7.1** | Previous | Safe frontmatter serialization and doctor command-execution hardening |
-| **Future** | Next | HTTP / Streamable HTTP transport, daemon mode, security hardening |
-
-v3.0 transformed Ontos from repo-injected scripts into a pip-installable package. v3.1 made all CLI commands native Python. v3.2 added re-architecture support, environment detection, and activation resilience. v3.3 shipped audit-derived hardening plus `link-check`, `rename`, unified JSON envelopes, and a canonical document loader. v4 introduced MCP, portfolio search, activation, managed clients, and bounded diagnostics. v4.7.1 hardened serialization and doctor command execution. v5.0.0 introduced the schema-4 result envelope, canonical command dispatch, parser/write-path consolidation, and durable rename recovery. v5.0.1 closes the patch-safe audit code tail; the deprecated v2 paths compatibility removal remains scheduled for v6.0.0.
+See the [Changelog](https://github.com/ohjonathan/Project-Ontos/blob/main/CHANGELOG.md) for what changed in each version. v6.0.0 will remove the deprecated v2 path helpers.
 
 ---
 
 ## Documentation
 
-> *Note: Documentation links below point to the latest source on GitHub. During release cutover, source docs may reflect the `v5.0.1` release candidate before the maintainer tags and publishes it.*
-
 - **[Ontos Manual](https://github.com/ohjonathan/Project-Ontos/blob/main/docs/reference/Ontos_Manual.md)**: Complete reference—installation, workflow, configuration, errors
 - **[Agent Instructions](https://github.com/ohjonathan/Project-Ontos/blob/main/docs/reference/Ontos_Agent_Instructions.md)**: Commands for AI agents
-- **[v5.0.1 Release Notes](https://github.com/ohjonathan/Project-Ontos/blob/main/docs/releases/v5.0.1.md)**: Patch behavior changes, provenance gate, and upgrade checklist
+- **[Migration Guide v4→v5](https://github.com/ohjonathan/Project-Ontos/blob/main/docs/releases/v5.0.0.md)**: Upgrading scripts and tools that read Ontos output
 - **[Migration Guide v3→v4](https://github.com/ohjonathan/Project-Ontos/blob/main/docs/reference/Migration_v3_to_v4.md)**: Upgrading from v3.x — what's new and how to enable MCP
 - **[Migration Guide v2→v3](https://github.com/ohjonathan/Project-Ontos/blob/main/docs/reference/Migration_v2_to_v3.md)**: Upgrading from v2.x
 - **[Minimal Example](https://github.com/ohjonathan/Project-Ontos/blob/main/examples/minimal/README.md)**: 3-file quick start
-- **[Changelog](https://github.com/ohjonathan/Project-Ontos/blob/main/Ontos_CHANGELOG.md)**: Version history
+- **[Changelog](https://github.com/ohjonathan/Project-Ontos/blob/main/CHANGELOG.md)**: Version history
 
 ---
 

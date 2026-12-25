@@ -4,12 +4,10 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 4.7.x   | :white_check_mark: |
-| 4.6.x   | :white_check_mark: |
-| 4.5.x   | :white_check_mark: |
-| 4.0.x   | :white_check_mark: |
-| 3.4.x   | :white_check_mark: |
-| < 3.4   | :x:                |
+| 5.0.x   | :white_check_mark: |
+| < 5.0   | :x:                |
+
+Fixes go into the newest release only.
 
 ## Reporting a Vulnerability
 
@@ -42,6 +40,10 @@ Project Ontos processes local markdown files via the `ontos` Python package. Key
 - No network requests are made by any CLI command. The MCP server (`ontos serve`) uses stdio transport only — it does not open network sockets or listen on any port. Communication happens exclusively through stdin/stdout with the host IDE process
 - File paths are validated against the project root — path traversal outside the repo is rejected
 
+### Code in the Project
+
+- Ontos does not load or run Python files from the project it reads. Versions before 5.0.3 ran `ontos_config.py`, or `.ontos/scripts/ontos_config.py`, if the project had one
+
 ### YAML Parsing
 
 - Uses PyYAML's `safe_load()` exclusively to prevent code execution
@@ -51,7 +53,7 @@ Project Ontos processes local markdown files via the `ontos` Python package. Key
 
 - **Stdio transport only** — No TCP/HTTP listeners are opened
 - **Read/write mode is explicit** — `ontos serve --read-only` omits write tools. Without `--read-only`, the MCP server exposes write tools for `scaffold_document`, `log_session`, `session_end`, `promote_document`, and `rename_document`
-- **Read tools** — Read-only tools never modify workspace files, except `export_graph` with `export_to_file`, which writes within the workspace root only
+- **Read tools** — Read-only tools never modify workspace files, except `export_graph` with `export_to_file`, which creates a new `.json` file inside the workspace and never overwrites one
 - **Path validation** — All path parameters are validated to resolve within the workspace root. Path traversal outside the repo is rejected (`E_PATH_OUTSIDE_WORKSPACE`)
 - **Single workspace** — Each server instance is bound to one workspace at startup. Cross-workspace access is not possible
 - **Usage logging** — When `[mcp] usage_logging = true` in `.ontos.toml`, tool invocations are logged to `~/.config/ontos/usage.jsonl` (configurable). No document content is logged

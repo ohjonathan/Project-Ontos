@@ -1,7 +1,7 @@
 {
-  "captured_at": "2026-07-14T01:03:15.573978",
-  "python_version": "3.14.6 (main, Jun 10 2026, 10:03:53) [Clang 21.0.0 (clang-2100.0.123.102)]",
-  "ontos_version": "5.0.2",
+  "captured_at": "2026-12-24T22:21:41.329865",
+  "python_version": "3.13.13 (main, May 10 2026, 19:20:37) [Clang 22.1.3 ]",
+  "ontos_version": "5.0.3",
   "fixture": "small",
   "command": "log"
 }

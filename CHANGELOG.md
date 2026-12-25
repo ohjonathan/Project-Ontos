@@ -4,9 +4,10 @@ All notable changes to this project will be documented in this file.
 
 > For the full historical changelog with Ontos frontmatter (from v0.1.0), see [`Ontos_CHANGELOG.md`](Ontos_CHANGELOG.md).
 
-## [Unreleased]
+## [5.0.3] - 2026-12-24
 
-Ontos no longer damages files you wrote yourself.
+Ontos no longer damages files you wrote yourself, and works on a repository
+with repeated file names or a broken header.
 
 ### Changed
 
@@ -27,6 +28,11 @@ Ontos no longer damages files you wrote yourself.
   an old `LOGS_DIR` is being ignored.
 - **MCP `export_graph`** only creates new `.json` files. It could overwrite any
   file in the workspace.
+- **`ontos map` always writes the map** — one broken header or duplicate ID used
+  to stop it. It now writes the documents that load, lists the others under
+  "Skipped Files", and still exits 1. `ontos activate` writes the same map and
+  reports `skipped_files`. With `--json`, a map with skipped files now also has
+  the normal map fields next to `issues`.
 
 ### Removed
 
@@ -39,7 +45,14 @@ Ontos no longer damages files you wrote yourself.
   into body text. Only the missing fields are added now. It also follows
   `skip_patterns`, leaves README and template files alone unless you name them,
   and no longer stops at the first file it cannot read.
-- **MCP `scaffold_document`** keeps a header that is already in the content.
+- **Files that share a name get different IDs** — `docs/api/index.md` and
+  `docs/guides/index.md` were both `index`, which counted as a duplicate. They
+  are now `api_index` and `guides_index`. An `id` in a header is never changed,
+  and a file whose name was already unique keeps the ID it had.
+- **Scaffolded IDs are always valid** — a file such as `_draft.md` got the ID
+  `_draft`, which Ontos then rejected.
+- **MCP `scaffold_document`** keeps a header that is already in the content, and
+  refuses an ID that another document has.
 - **A failed MCP write** no longer discards uncommitted edits to the file.
 - **Root files as dependencies (#176)** — `depends_on: [pyproject.toml]` and
   other bare names of files in the project root now resolve like their `./`
@@ -51,6 +64,8 @@ Ontos no longer damages files you wrote yourself.
   default `archive/*` now covers the whole folder, not only the files directly
   inside it. `docs/archive/logs/`, where `ontos consolidate` puts old logs, is
   no longer scanned back in. Expect lower document counts if you have one.
+- **No deprecation warning after `ontos init`** — `ontos maintain` treated the
+  empty `docs/archive/` folder that `init` creates as an old layout.
 - **`status: in-progress`** — `ontos maintain --fix-frontmatter-enums` now
   repairs it to `in_progress`.
 
@@ -123,6 +138,31 @@ maintainer-owned.
 - The command surface, schema-4 envelope, and exit-code taxonomy remain v5
   compatible. The deprecated v2 path aliases remain importable in 5.0.1;
   their planned removal remains a v6.0.0 change.
+
+## [5.0.0] - 2026-07-13
+
+Breaking release for scripts and tools that read Ontos output. Documents and
+`.ontos.toml` files load without changes. The
+[migration guide](docs/releases/v5.0.0.md) has examples.
+
+### Changed
+
+- **JSON output** uses `schema_version: "4.0"` with a top-level `result` object.
+  Command data stays under `data`.
+- **Command names in JSON** are the full names separated by spaces, such as
+  `mcp install` and `export data`.
+- **Exit codes** — `0` clean, `1` findings, `2` usage, `3` warnings, `5`
+  internal failure, `130` interrupted. `activate` and `doctor` return `0` when
+  there are only warnings; `link-check` returns `3` when there are only orphans.
+- **Line numbers** for links count from the top of the file, header included.
+- **MCP `workspace_overview`** — `graph_stats.by_type` lists every type instead
+  of a fixed five.
+- **Rename recovery** — CLI and MCP renames recover from a journal instead of
+  using Git.
+
+### Removed
+
+- The old `.ontos/scripts/` copy of the tool (43 files).
 
 ## [4.7.1] - 2026-07-12
 
