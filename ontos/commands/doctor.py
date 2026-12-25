@@ -184,7 +184,7 @@ def check_git_hooks(repo_root: Optional[Path] = None) -> CheckResult:
             status="warning",
             message=f"Hooks missing: {', '.join(missing)}",
             details=(
-                f"Git runs hooks from {hooks_dir} (core.hooksPath). Call 'ontos hook "
+                f"Git takes its hooks from {hooks_dir.resolve()}. Call 'ontos hook "
                 "pre-commit' and 'ontos hook pre-push' from your hooks there"
                 if custom
                 else "Run 'ontos init --force' to install hooks"

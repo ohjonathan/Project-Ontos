@@ -71,8 +71,8 @@ def is_workspace_clean(
 def find_hooks_folder(root: Path, *, timeout: float = 5.0) -> Tuple[Path, bool]:
     """Return the folder that Git runs hooks from, and whether it is a custom one.
 
-    ``core.hooksPath`` sets a custom folder. It belongs to the user or to another
-    tool, and other repositories may use it too.
+    ``core.hooksPath`` or a link sets a custom folder. It belongs to the user or to
+    another tool, and other repositories may use it too.
     """
     default = root / ".git" / "hooks"
     try:
@@ -80,7 +80,7 @@ def find_hooks_folder(root: Path, *, timeout: float = 5.0) -> Tuple[Path, bool]:
             [
                 "git",
                 "rev-parse",
-                "--show-toplevel",
+                "--git-dir",
                 "--git-common-dir",
                 "--git-path",
                 "hooks",
@@ -96,7 +96,8 @@ def find_hooks_folder(root: Path, *, timeout: float = 5.0) -> Tuple[Path, bool]:
     lines = result.stdout.splitlines()
     if result.returncode != 0 or len(lines) != 3:
         return default, False
-    top, common, hooks = (root / line for line in lines)
-    if top.resolve() != root.resolve():
-        return default, False
-    return hooks, hooks.resolve() != (common / "hooks").resolve()
+    git_dir, common, hooks = (root / line for line in lines)
+    own = root / ".git"
+    if own.is_dir() and git_dir.resolve() != own.resolve():
+        return default, False  # Git found another repository around this folder
+    return hooks, hooks.resolve() != common.resolve() / "hooks"

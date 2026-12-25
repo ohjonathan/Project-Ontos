@@ -219,7 +219,7 @@ def _run_init_command(options: InitOptions) -> Tuple[int, str]:
         0: Success
         1: Already initialized (use --force)
         2: Not a git repository
-        3: Hooks not installed: there are others, or core.hooksPath is set
+        3: Hooks not installed: there are others, or their folder is a custom one
     """
     project_root = options.path or Path.cwd()
 
@@ -431,9 +431,10 @@ def _install_hooks(root: Path, options: InitOptions) -> int:
     if custom:
         if not options.json_output:
             print(
-                f"Warning: Git runs hooks from {hooks_dir} (core.hooksPath), which "
-                "Ontos leaves alone. To use its hooks, call 'ontos hook pre-commit' "
-                "and 'ontos hook pre-push' from yours.",
+                f"Warning: Git takes its hooks from {hooks_dir.resolve()} (set by "
+                "core.hooksPath or a link), which Ontos leaves alone. To use its "
+                "hooks, call 'ontos hook pre-commit' and 'ontos hook pre-push' from "
+                "yours.",
                 file=sys.stderr,
             )
         return 3
@@ -461,8 +462,7 @@ def _install_hooks(root: Path, options: InitOptions) -> int:
                 if options.force or (_is_ontos_hook(hook_path) and not is_link):
                     if hook_path.exists():
                         _back_up(hook_path, options)
-                    if is_link:
-                        hook_path.unlink()
+                    hook_path.unlink()
                     _write_shim_hook(hook_path, hook)
                 else:
                     skipped.append(hook)

@@ -1,6 +1,8 @@
 """Tests for ontos.commands.init module (Phase 3)."""
+import os
 import pytest
 from pathlib import Path
+import shutil
 import subprocess
 
 from ontos.commands.init import (
@@ -209,22 +211,64 @@ class TestHookInstallation:
         else:
             assert not script.exists()
 
-    def test_a_custom_hooks_folder_is_left_alone(self, tmp_path, monkeypatch, capsys):
+    @pytest.mark.parametrize("how", ["core.hooksPath", "link"])
+    def test_a_custom_hooks_folder_is_left_alone(self, tmp_path, capsys, how):
         from ontos.commands.doctor import check_git_hooks
 
         root = tmp_path / "repo"
         subprocess.run(["git", "init", "-q", str(root)], check=True)
-        subprocess.run(
-            ["git", "config", "core.hooksPath", ".githooks"], cwd=root, check=True
-        )
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        (shared / "pre-commit").write_text("#!/bin/sh\nour checks\n")
+        if how == "link":
+            shutil.rmtree(root / ".git" / "hooks")
+            (root / ".git" / "hooks").symlink_to(shared, target_is_directory=True)
+        else:
+            subprocess.run(["git", "config", how, str(shared)], cwd=root, check=True)
 
-        assert _run_init_command(InitOptions(path=root, yes=True))[0] == 3
+        for options in ({}, {"force": True}):
+            assert _run_init_command(InitOptions(path=root, yes=True, **options))[0] == 3
+            assert str(shared) in capsys.readouterr().err
 
-        assert "core.hooksPath" in capsys.readouterr().err
-        assert not (root / ".githooks").exists()
-        assert not (root / ".git" / "hooks" / "pre-commit").exists()
+        assert [hook.name for hook in shared.iterdir()] == ["pre-commit"]
+        assert "our checks" in (shared / "pre-commit").read_text()
         advice = check_git_hooks(repo_root=root).details
         assert "ontos hook pre-commit" in advice and "init --force" not in advice
+
+    def test_a_script_that_is_hard_linked_as_the_hook_is_left_alone(self, git_repo):
+        script = git_repo / "check.sh"
+        script.write_text("#!/bin/sh\nour checks\n")
+        hook = git_repo / ".git" / "hooks" / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        os.link(script, hook)
+
+        assert _run_init_command(InitOptions(path=git_repo, yes=True, force=True))[0] == 0
+
+        assert _is_ontos_hook(hook)
+        assert script.read_text() == "#!/bin/sh\nour checks\n"
+
+    def test_hooks_next_to_a_bare_repository_are_installed_in_it(self, tmp_path):
+        subprocess.run(
+            ["git", "init", "-q", "--bare", str(tmp_path / ".bare")], check=True
+        )
+        (tmp_path / ".git").write_text("gitdir: ./.bare\n")
+
+        assert _run_init_command(InitOptions(path=tmp_path, yes=True))[0] == 0
+
+        assert _is_ontos_hook(tmp_path / ".bare" / "hooks" / "pre-commit")
+
+    def test_doctor_finds_the_hooks_of_the_repository_around_the_project(self, tmp_path):
+        from ontos.commands.doctor import check_git_hooks
+
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        project = tmp_path / "handbook"
+        project.mkdir()
+        (tmp_path / ".git" / "hooks").mkdir(exist_ok=True)
+        for name in ("pre-commit", "pre-push"):
+            hook = tmp_path / ".git" / "hooks" / name
+            hook.write_text(f"#!/bin/sh\ncd handbook && ontos hook {name}\n")
+
+        assert check_git_hooks(repo_root=project).status == "success"
 
     def test_hooks_of_a_linked_worktree_go_to_the_shared_folder(self, tmp_path):
         main, linked = tmp_path / "main", tmp_path / "linked"
