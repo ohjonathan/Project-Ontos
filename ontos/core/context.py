@@ -20,6 +20,7 @@ import secrets
 import stat
 import time
 
+from ontos.core.errors import OntosUserError
 from ontos.core.locking import (
     WorkspaceBinding,
     WorkspaceLockGuard,
@@ -49,6 +50,7 @@ class PendingWrite:
     path: Path
     content: Optional[str] = None  # For WRITE
     destination: Optional[Path] = None  # For MOVE
+    expected: Optional[str] = None  # For WRITE: what the file must still contain
 
 
 @dataclass
@@ -85,6 +87,7 @@ class _CommitRecord:
     backup_binding: Optional[_EntryBinding] = None
     backup_has_original: bool = False
     applied: bool = False
+    expected: Optional[str] = None
 
 
 @dataclass
@@ -153,18 +156,23 @@ class SessionContext:
         """Create a context for the repository at ``repo_root``."""
         return cls(repo_root=repo_root, config={})
 
-    def buffer_write(self, path: Path, content: str) -> None:
+    def buffer_write(
+        self, path: Path, content: str, expected: Optional[str] = None
+    ) -> None:
         """Buffer a file write for later commit.
         
         Args:
             path: Target file path.
             content: Content to write.
+            expected: Text ``content`` was made from. The commit fails, and
+                undoes everything, if the file contains anything else by then.
         """
         self._bind_existing_workspace()
         self.pending_writes.append(PendingWrite(
             operation=FileOperation.WRITE,
             path=path,
-            content=content
+            content=content,
+            expected=expected,
         ))
 
     def buffer_delete(self, path: Path) -> None:
@@ -318,6 +326,7 @@ class SessionContext:
                             final_anchor=final_anchor,
                             temp_name=temp_name,
                             temp_binding=temp_binding,
+                            expected=op.expected,
                         )
                     )
                 elif op.operation == FileOperation.DELETE:
@@ -490,6 +499,14 @@ class SessionContext:
                         original_binding,
                         "commit recovery backup",
                     )
+                    if record.expected is not None and self._read_entry(
+                        record.final_anchor, record.backup_name
+                    ) != record.expected.encode("utf-8"):
+                        raise OntosUserError(
+                            f"{record.path} was edited while Ontos was working. "
+                            "Nothing was changed; run the command again.",
+                            code="E_FILE_CHANGED",
+                        )
                     if record.operation == FileOperation.DELETE:
                         self._verify_entry_absent(
                             record.final_anchor,
@@ -642,6 +659,7 @@ class SessionContext:
                     path=path,
                     content=op.content,
                     destination=destination,
+                    expected=op.expected,
                 )
             )
 
@@ -940,6 +958,15 @@ class SessionContext:
             return os.lstat(anchor.path / name)
         except FileNotFoundError:
             return None
+
+    def _read_entry(self, anchor: _DirectoryAnchor, name: str) -> bytes:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        if anchor.fd is not None:
+            fd = os.open(name, flags, dir_fd=anchor.fd)
+        else:
+            fd = os.open(anchor.path / name, flags)
+        with os.fdopen(fd, "rb") as handle:
+            return handle.read()
 
     def _existing_regular_binding(
         self,

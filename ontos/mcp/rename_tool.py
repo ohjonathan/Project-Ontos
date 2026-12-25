@@ -483,7 +483,7 @@ def _rename_document_impl(
 
     transaction = RenameTransaction.prepare(
         plan.workspace_root,
-        [fp.path for fp in files_to_apply],
+        [(fp.path, fp.original, fp.new_content) for fp in files_to_apply],
     )
     ctx = SessionContext(
         repo_root=plan.workspace_root,
@@ -494,7 +494,7 @@ def _rename_document_impl(
         staging_token=transaction.staging_token,
     )
     for fp in files_to_apply:
-        ctx.buffer_write(fp.path, fp.new_content)
+        ctx.buffer_write(fp.path, fp.new_content, expected=fp.original)
 
     # Commit + A3 rollback+rebuild path. On failure we re-raise so the
     # outer dispatcher turns it into a WriteToolErrorEnvelope.

@@ -90,6 +90,7 @@ class RenameWarning:
 @dataclass
 class FilePlan:
     path: Path
+    original: str
     new_content: str
     frontmatter_edits: List[FrontmatterEdit] = field(default_factory=list)
     body_edits: List[BodyEdit] = field(default_factory=list)
@@ -229,7 +230,9 @@ def rename_command(options: RenameOptions) -> int:
     files_to_apply = [item for item in plan.files if item.has_changes]
     ctx = SessionContext.from_repo(prepared.scope_data.repo_root)
     for file_plan in files_to_apply:
-        ctx.buffer_write(file_plan.path, file_plan.new_content)
+        ctx.buffer_write(
+            file_plan.path, file_plan.new_content, expected=file_plan.original
+        )
 
     try:
         modified_paths = ctx.commit()
@@ -319,7 +322,7 @@ def _rename_command_locked(options: RenameOptions, lock_guard) -> int:
     files_to_apply = [item for item in plan.files if item.has_changes]
     transaction = RenameTransaction.prepare(
         prepared.scope_data.repo_root,
-        [item.path for item in files_to_apply],
+        [(item.path, item.original, item.new_content) for item in files_to_apply],
     )
     ctx = SessionContext(
         repo_root=prepared.scope_data.repo_root,
@@ -330,7 +333,9 @@ def _rename_command_locked(options: RenameOptions, lock_guard) -> int:
         staging_token=transaction.staging_token,
     )
     for file_plan in files_to_apply:
-        ctx.buffer_write(file_plan.path, file_plan.new_content)
+        ctx.buffer_write(
+            file_plan.path, file_plan.new_content, expected=file_plan.original
+        )
 
     try:
         modified_paths = ctx.commit()
@@ -463,7 +468,7 @@ def build_rename_plan(
             ),
         )
 
-    if any(_frontmatter_id_value(doc.frontmatter) == new_id for doc in docs.values()):
+    if new_id in docs:
         return None, RenameError(
             code="new_id_exists",
             message=f"new_id '{new_id}' already exists in active scope.",
@@ -767,6 +772,7 @@ def _build_file_plan(*, path: Path, old_id: str, new_id: str) -> Optional[FilePl
     if unsupported:
         return FilePlan(
             path=path,
+            original=decoded.original,
             new_content=decoded.original,
             frontmatter_edits=[],
             body_edits=[],
@@ -827,6 +833,7 @@ def _build_file_plan(*, path: Path, old_id: str, new_id: str) -> Optional[FilePl
 
     return FilePlan(
         path=path,
+        original=decoded.original,
         new_content=new_content,
         frontmatter_edits=frontmatter_edits,
         body_edits=body_edits,
