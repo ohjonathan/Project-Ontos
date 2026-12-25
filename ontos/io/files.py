@@ -9,11 +9,12 @@ Phase 2 Decomposition - Created from Phase2-Implementation-Spec.md Section 4.7
 
 import os
 import warnings
+from collections import Counter
 from fnmatch import fnmatch
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple, Any
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ontos.core.types import DocumentType, DocumentStatus, DocumentData
 from ontos.core.cache import DocumentCache
@@ -341,9 +342,8 @@ def load_documents(
     Returns:
         DocumentLoadResult containing docs, issues, and collision details
     """
-    documents: Dict[str, DocumentData] = {}
+    loaded: List[DocumentData] = []
     issues: List[DocumentLoadIssue] = []
-    duplicate_ids: Dict[str, List[Path]] = {}
     
     # Determinism: paths processed in sorted order
     sorted_paths = sorted(paths)
@@ -394,26 +394,8 @@ def load_documents(
                 if cache and mtime is not None:
                     cache.set(path, doc, mtime)
 
-            # Duplicate ID handling
-            # Duplicate ID detection is case-sensitive by design.
-            # YAML keys are case-sensitive per spec, so 'my_doc' and 'MY_DOC' are distinct IDs.
-            # Track B rename should preserve this behavior.
-            if doc.id in documents:
-                # Collision detected
-                if doc.id not in duplicate_ids:
-                    duplicate_ids[doc.id] = [documents[doc.id].filepath]
-                duplicate_ids[doc.id].append(path)
-                
-                issues.append(DocumentLoadIssue(
-                    code="duplicate_id",
-                    path=path,
-                    message=f"Duplicate ID '{doc.id}' found in {path}. Keeping original from {documents[doc.id].filepath}.",
-                    doc_id=doc.id
-                ))
-                continue
-                
-            documents[doc.id] = doc
-            
+            loaded.append(doc)
+
         except (ValueError, UnicodeDecodeError) as e:
             # S4: parse failures skip with warning
             issues.append(DocumentLoadIssue(
@@ -427,12 +409,66 @@ def load_documents(
                 path=path,
                 message=f"IO error reading {path.name}: {e}"
             ))
-            
+
+    # Duplicate ID detection is case-sensitive by design.
+    # YAML keys are case-sensitive per spec, so 'my_doc' and 'MY_DOC' are distinct IDs.
+    # Track B rename should preserve this behavior.
+    documents: Dict[str, DocumentData] = {}
+    duplicate_ids: Dict[str, List[Path]] = {}
+    for doc in _separate_filename_ids(loaded):
+        kept = documents.setdefault(doc.id, doc)
+        if kept is not doc:
+            duplicate_ids.setdefault(doc.id, [kept.filepath]).append(doc.filepath)
+            issues.append(DocumentLoadIssue(
+                code="duplicate_id",
+                path=doc.filepath,
+                message=f"Duplicate ID '{doc.id}' found in {doc.filepath}. Keeping original from {kept.filepath}.",
+                doc_id=doc.id
+            ))
+
     return DocumentLoadResult(
         documents=documents,
         issues=issues,
         duplicate_ids=duplicate_ids
     )
+
+
+def _separate_filename_ids(docs: List[DocumentData]) -> List[DocumentData]:
+    """Give documents that only have a file name for an ID different IDs.
+
+    An ID written in a header always wins. Two files called ``index.md`` with
+    no ``id`` are not a mistake the user has to fix.
+    """
+    uses = Counter(doc.id for doc in docs)
+    unclear = [doc for doc in docs if uses[doc.id] > 1 and not _has_explicit_id(doc)]
+    if not unclear:
+        return docs
+
+    from ontos.core.curation import generate_unique_ids
+    from ontos.core.frontmatter import normalize_aliases
+
+    folder = unclear[0].filepath.resolve().parent
+    try:
+        root = find_project_root(folder).resolve()
+    except FileNotFoundError:
+        root = folder
+    relative = {
+        doc.filepath: Path(os.path.relpath(doc.filepath.resolve(), root))
+        for doc in unclear
+    }
+    new_ids = generate_unique_ids(
+        relative.values(),
+        taken={doc.id for doc in docs if doc.filepath not in relative},
+    )
+    separated = []
+    for doc in docs:
+        if doc.filepath in relative:
+            doc_id = new_ids[relative[doc.filepath]]
+            doc = replace(
+                doc, id=doc_id, aliases=normalize_aliases(doc.frontmatter, doc_id)
+            )
+        separated.append(doc)
+    return separated
 
 
 def load_document(

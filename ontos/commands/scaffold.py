@@ -2,11 +2,15 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from ontos.core.config import ConfigError
 from ontos.core.context import SessionContext
-from ontos.core.curation import create_scaffold, load_ontosignore
+from ontos.core.curation import (
+    create_scaffold,
+    generate_unique_ids,
+    load_ontosignore,
+)
 from ontos.core.errors import OntosUserError
 from ontos.core.frontmatter_edit import (
     add_header_fields,
@@ -17,9 +21,11 @@ from ontos.io.config import load_project_config
 from ontos.io.files import (
     find_project_root,
     is_document_only_with_id,
+    load_documents,
     scan_documents,
 )
-from ontos.io.scan_scope import collect_scoped_documents, resolve_scan_scope
+from ontos.io.scan_scope import ScanScope, collect_scoped_documents, resolve_scan_scope
+from ontos.io.yaml import parse_frontmatter_content
 from ontos.ui.json_output import ExitCode
 from ontos.ui.output import OutputHandler
 
@@ -174,6 +180,7 @@ def _scaffold_file_with_failure(
     path: Path,
     ctx: SessionContext,
     dry_run: bool = True,
+    doc_id: Optional[str] = None,
 ) -> Tuple[bool, Optional[dict], Optional[ScaffoldFailure]]:
     """Add scaffold frontmatter to a file.
 
@@ -181,13 +188,16 @@ def _scaffold_file_with_failure(
         path: File to scaffold
         ctx: SessionContext for buffering writes
         dry_run: If True, return preview without modifying
+        doc_id: ID to write (generated from the file name if not provided)
 
     Returns:
         (success, fm_dict, error_message) tuple
     """
     try:
         content = read_utf8_for_mutation(path)
-        new_content = add_header_fields(content, create_scaffold(path, content))
+        new_content = add_header_fields(
+            content, create_scaffold(path, content, doc_id)
+        )
         if not dry_run:
             ctx.buffer_write(path, new_content)
         return True, dict(read_header(new_content)), None
@@ -197,6 +207,29 @@ def _scaffold_file_with_failure(
         return False, None, ScaffoldFailure(str(exc), ExitCode.USAGE)
     except Exception as exc:
         return False, None, ScaffoldFailure(str(exc), ExitCode.INTERNAL)
+
+
+def _choose_ids(root: Path, untagged: List[Path]) -> Dict[Path, str]:
+    """Choose an ID for every file that no other document in the project has."""
+    config = load_project_config(repo_root=root)
+    documents = load_documents(
+        collect_scoped_documents(
+            root,
+            config,
+            ScanScope.LIBRARY,
+            base_skip_patterns=config.scanning.skip_patterns,
+        ),
+        parse_frontmatter_content,
+    ).documents
+    relative = {
+        path: path.relative_to(root) if path.is_relative_to(root) else path
+        for path in untagged
+    }
+    ids = generate_unique_ids(
+        relative.values(),
+        taken=[doc.id for doc in documents.values() if doc.filepath not in relative],
+    )
+    return {path: ids[relative[path]] for path in untagged}
 
 
 def scaffold_file(
@@ -263,6 +296,7 @@ def _run_scaffold_command(options: ScaffoldOptions) -> Tuple[int, str]:
     # 2. Process each file
     try:
         ctx = SessionContext.from_repo(root)
+        ids = _choose_ids(root.resolve(), untagged)
     except (ConfigError, FileNotFoundError, ValueError) as exc:
         options.runtime_failures.append(str(exc))
         return int(ExitCode.USAGE), str(exc)
@@ -282,7 +316,9 @@ def _run_scaffold_command(options: ScaffoldOptions) -> Tuple[int, str]:
             rel_path = path
 
         if options.dry_run:
-            success, fm, failure = _scaffold_file_with_failure(path, ctx, dry_run=True)
+            success, fm, failure = _scaffold_file_with_failure(
+                path, ctx, dry_run=True, doc_id=ids[path]
+            )
             if success and fm:
                 if not options.quiet:
                     print(f"\n  {rel_path}")
@@ -299,7 +335,9 @@ def _run_scaffold_command(options: ScaffoldOptions) -> Tuple[int, str]:
                 if not options.quiet:
                     output.error(f"Failed to scaffold {failure.message}")
         else:
-            success, _, failure = _scaffold_file_with_failure(path, ctx, dry_run=False)
+            success, _, failure = _scaffold_file_with_failure(
+                path, ctx, dry_run=False, doc_id=ids[path]
+            )
             if success:
                 output.success(f"Scaffolded: {rel_path}")
                 success_count += 1
