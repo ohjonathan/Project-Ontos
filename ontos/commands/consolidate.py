@@ -47,7 +47,16 @@ class ConsolidateOptions:
     quiet: bool = False
     all: bool = False
     json_output: bool = False
-    selected: List[Path] = field(default_factory=list)  # filled in by the run
+    changed: List[Path] = field(default_factory=list)  # filled in by the run
+
+
+def _free_archive_path(archive_dir: Path, log: Path) -> Path:
+    """Choose a name in the archive that no earlier log has."""
+    candidate, number = archive_dir / log.name, 1
+    while candidate.exists():
+        number += 1
+        candidate = archive_dir / f"{log.stem}-{number}{log.suffix}"
+    return candidate
 
 
 def find_logs_to_consolidate(options: ConsolidateOptions, logs_dir: Path, load_result=None) -> List[Tuple[Path, str, dict]]:
@@ -304,7 +313,9 @@ def _run_consolidate_command(options: ConsolidateOptions) -> Tuple[int, str]:
         logs_dir,
         load_result=load_result,
     )
-    options.selected = [path for path, _, _ in logs_to_consolidate]
+    options.changed = [path for path, _, _ in logs_to_consolidate]
+    if logs_to_consolidate:
+        options.changed.append(decision_history_path)
     if not logs_to_consolidate:
         if not options.quiet:
             output.success("Nothing to consolidate.")
@@ -342,8 +353,9 @@ def _run_consolidate_command(options: ConsolidateOptions) -> Tuple[int, str]:
         output.detail(f"Summary: {summary}")
         output.detail(f"Impacts: {impacts or '(none)'}")
         
+        new_path = _free_archive_path(archive_dir, path)
         if options.dry_run:
-            output.info(f"[DRY RUN] Would archive to: {archive_dir}/{path.name}")
+            output.info(f"[DRY RUN] Would archive to: {new_path}")
             consolidated_count += 1
             continue
 
@@ -369,7 +381,6 @@ def _run_consolidate_command(options: ConsolidateOptions) -> Tuple[int, str]:
 
         # Archive with per-log transactional boundary: history row and move are committed together.
         archive_dir.mkdir(parents=True, exist_ok=True)
-        new_path = archive_dir / path.name
         rel_archive_path = new_path.relative_to(root)
 
         try:

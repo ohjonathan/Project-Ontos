@@ -176,7 +176,7 @@ def user_text(text: str) -> str:
     previous_kept = False
     for line in text.splitlines():
         content = line.strip()
-        if re.match(r"#{1,2} ", line):
+        if re.match(r"#{1,6} ", line):
             own_section = content not in _WRITTEN_BY_ONTOS
         if own_section:
             kept.append(line)

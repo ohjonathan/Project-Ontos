@@ -660,3 +660,31 @@ def test_tracked_decision_history_template_uses_exact_canonical_ledger():
     ).read_text(encoding="utf-8")
 
     assert template.count(CANONICAL_LEDGER_SECTION) == 1
+
+
+def test_consolidate_never_replaces_an_archived_log(tmp_path, monkeypatch, capsys):
+    project_root = _write_user_project(tmp_path)
+    log_path = _write_log(project_root, 1)
+    archive = project_root / "docs" / "archive" / "logs"
+    archive.mkdir(parents=True)
+    earlier = archive / log_path.name
+    earlier.write_text("An earlier log with the same name.\n", encoding="utf-8")
+    second = archive / f"{log_path.stem}-2.md"
+    content = log_path.read_text(encoding="utf-8")
+    monkeypatch.chdir(project_root)
+    options = dict(by_age=True, days=0, all=True)
+
+    consolidate_module._run_consolidate_command(
+        consolidate_module.ConsolidateOptions(dry_run=True, **options)
+    )
+    assert second.name in "".join(capsys.readouterr())
+
+    exit_code, _ = consolidate_module._run_consolidate_command(
+        consolidate_module.ConsolidateOptions(quiet=True, **options)
+    )
+
+    assert exit_code == 0
+    assert earlier.read_text(encoding="utf-8") == "An earlier log with the same name.\n"
+    assert second.read_text(encoding="utf-8") == content
+    history = project_root / "docs" / "strategy" / "decision_history.md"
+    assert second.name in history.read_text(encoding="utf-8")

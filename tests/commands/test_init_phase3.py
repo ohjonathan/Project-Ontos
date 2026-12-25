@@ -69,6 +69,9 @@ class TestInitCommand:
         # Config should be overwritten with new content
         content = (git_repo / ".ontos.toml").read_text()
         assert 'version = "3.0"' in content
+        # The settings it replaced are not lost.
+        backup = git_repo / ".ontos.toml.bak"
+        assert backup.read_text() == "[ontos]\nversion = 'old'\n"
 
     def test_init_not_git_repo(self, tmp_path):
         """Init fails with exit code 2 if not git repo."""
@@ -181,6 +184,7 @@ class TestHookInstallation:
         content = foreign_hook.read_text()
         assert ONTOS_HOOK_MARKER in content
         assert "foreign hook" not in content
+        assert "foreign hook" in (hooks_dir / "pre-commit.bak").read_text()
 
 class TestHookConfirmation:
     """Tests for hook confirmation flow (v3.0.5 UX-1)."""

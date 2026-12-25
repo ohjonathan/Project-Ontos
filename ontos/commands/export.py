@@ -16,6 +16,7 @@ from ontos.core.instruction_artifacts import generate_claude_file
 class ExportOptions:
     """Configuration for export command."""
     output_path: Optional[Path] = None
+    force: bool = False  # accepted and ignored
 
 
 def find_repo_root() -> Path:

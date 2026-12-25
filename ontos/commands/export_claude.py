@@ -16,6 +16,7 @@ from ontos.io.files import find_project_root
 class ExportClaudeOptions:
     """Options for export claude command."""
     output_path: Optional[Path] = None
+    force: bool = False  # accepted and ignored
     quiet: bool = False
     json_output: bool = False
 

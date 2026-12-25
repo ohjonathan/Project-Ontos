@@ -18,10 +18,14 @@ from typing import Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from ontos.core import old_instruction_files
+from ontos.core.backup import back_up
 from ontos.core.instruction_protocol import BLOCK_END, INSTRUCTION_BLOCK
 
 _BLOCK_START_RE = re.compile(r"(?m)^<!-- ontos:start\b[^\r\n]*-->(?=[ \t]*\r?$)")
 _BLOCK_END_RE = re.compile(rf"(?m)^{re.escape(BLOCK_END)}(?=[ \t]*\r?$)")
+# Every version of the block has this heading. It tells the block apart from a
+# pair of markers that the user wrote as an example.
+_BLOCK_HEADING_RE = re.compile(r"(?m)^## Ontos[ \t]*\r?$")
 
 
 class InstructionFileState(Enum):
@@ -111,20 +115,29 @@ def update_instruction_file(
     if state is InstructionFileState.DAMAGED:
         return 2, (
             f"{path}: the Ontos block markers are incomplete or repeated. "
-            "Repair or delete them, then run the command again. Nothing was changed."
+            "Restore the missing marker, or delete the whole Ontos block, then run "
+            "the command again. Nothing was changed."
         )
+    if state is InstructionFileState.UNCONNECTED and not connect:
+        return 0, f"Left {path} unchanged: it has no Ontos block"
+    if not os.access(target, os.W_OK):
+        return 5, f"{path} is read-only. Nothing was changed."
 
     newline = "\r\n" if "\r\n" in text else "\n"
     block = INSTRUCTION_BLOCK.replace("\n", newline)
 
     if state is InstructionFileState.OUTDATED:
-        start, end = _block_span(text)
+        start, end = _find_blocks(text)[0][0]
         _replace_file(target, (text[:start] + block + text[end:]).encode("utf-8"))
         return 0, f"Updated the Ontos block in {path}"
 
     if state is InstructionFileState.UNCONNECTED:
-        if not connect:
-            return 0, f"Left {path} unchanged: it has no Ontos block"
+        message = f"Added the Ontos block to {path}; your text is unchanged"
+        if re.search(r"(?m)^#{2,3} Ontos Activation", text):
+            message += (
+                ". It still has instructions from an older Ontos version above "
+                "the block, which you can delete"
+            )
         if not text.strip():
             text, gap = title, newline * 2
         elif text.endswith(newline * 2):
@@ -134,9 +147,9 @@ def update_instruction_file(
         else:
             gap = newline * 2
         _replace_file(target, (text + gap + block + newline).encode("utf-8"))
-        return 0, f"Added the Ontos block to {path}; your text is unchanged"
+        return 0, message
 
-    backup = _back_up(target, original)
+    backup = back_up(target)
     parts = [title, INSTRUCTION_BLOCK]
     user_text = old_instruction_files.user_text(text)
     if user_text:
@@ -145,7 +158,8 @@ def update_instruction_file(
     _replace_file(target, converted.replace("\n", newline).encode("utf-8"))
     return 0, (
         f"Converted {path}: Ontos now only manages its own block. "
-        f"The previous file is saved as {backup.name}"
+        f"The previous file is saved as {backup.name}; compare the two if you "
+        "had added your own text"
     )
 
 
@@ -231,12 +245,12 @@ def _update_all(
 
 
 def _classify(text: str) -> InstructionFileState:
-    if _BLOCK_START_RE.search(text) or _BLOCK_END_RE.search(text):
-        span = _block_span(text)
-        if span is None:
-            return InstructionFileState.DAMAGED
-        block = text[span[0]:span[1]].replace("\r\n", "\n")
-        if block == INSTRUCTION_BLOCK:
+    blocks, has_loose_marker = _find_blocks(text)
+    if has_loose_marker or len(blocks) > 1:
+        return InstructionFileState.DAMAGED
+    if blocks:
+        start, end = blocks[0]
+        if text[start:end].replace("\r\n", "\n") == INSTRUCTION_BLOCK:
             return InstructionFileState.CURRENT
         return InstructionFileState.OUTDATED
     if old_instruction_files.is_generated_file(text):
@@ -244,29 +258,24 @@ def _classify(text: str) -> InstructionFileState:
     return InstructionFileState.UNCONNECTED
 
 
-def _block_span(text: str) -> Optional[Tuple[int, int]]:
-    """Locate the block, or return None unless there is exactly one."""
+def _find_blocks(text: str) -> Tuple[List[Tuple[int, int]], bool]:
+    """Locate the Ontos blocks, and say whether a marker has no partner."""
     starts = list(_BLOCK_START_RE.finditer(text))
-    ends = list(_BLOCK_END_RE.finditer(text))
-    if len(starts) != 1 or len(ends) != 1 or ends[0].start() < starts[0].end():
-        return None
-    return starts[0].start(), ends[0].end()
-
-
-def _back_up(path: Path, content: bytes) -> Path:
-    """Save content next to path without replacing an earlier backup."""
-    number = 0
-    while True:
-        suffix = ".bak" if number == 0 else f".bak.{number}"
-        backup = path.with_name(path.name + suffix)
-        try:
-            with open(backup, "xb") as handle:
-                handle.write(content)
-            return backup
-        except FileExistsError:
-            if backup.is_file() and backup.read_bytes() == content:
-                return backup
-            number += 1
+    markers = sorted([*starts, *_BLOCK_END_RE.finditer(text)], key=lambda m: m.start())
+    blocks = []
+    opened = None
+    has_loose_marker = False
+    for marker in markers:
+        if marker in starts:
+            has_loose_marker |= opened is not None
+            opened = marker
+        elif opened is None:
+            has_loose_marker = True
+        else:
+            if _BLOCK_HEADING_RE.search(text, opened.end(), marker.start()):
+                blocks.append((opened.start(), marker.end()))
+            opened = None
+    return blocks, has_loose_marker or opened is not None
 
 
 def _replace_file(path: Path, content: bytes) -> None:

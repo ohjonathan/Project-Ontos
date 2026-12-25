@@ -12,6 +12,7 @@ class AgentsOptions:
     """Configuration for agents command."""
 
     output_path: Optional[Path] = None
+    force: bool = False  # accepted and ignored
     format: str = "agents"  # agents|cursor
     all_formats: bool = False
 

@@ -21,7 +21,7 @@ from ontos.core.errors import OntosUserError
 from ontos.core.link_diagnostics import run_link_diagnostics
 from ontos.io.config import load_project_config
 from ontos.io.files import find_project_root
-from ontos.io.scan_scope import build_scope_roots, collect_scoped_documents, resolve_scan_scope
+from ontos.io.scan_scope import collect_scoped_documents, resolve_scan_scope
 from ontos.ui.json_output import ExitCode, emit_command_error, emit_command_success
 from ontos.ui.output import OutputHandler
 
@@ -183,6 +183,7 @@ def _fail(
     details: Optional[List[str]] = None,
     metrics: Optional[Dict[str, int]] = None,
     *,
+    changes: Optional[List[str]] = None,
     internal: bool = False,
 ) -> TaskResult:
     return TaskResult(
@@ -190,6 +191,7 @@ def _fail(
         message=message,
         details=details or [],
         metrics=metrics or {},
+        changes=changes or [],
         exit_code=int(ExitCode.INTERNAL if internal else ExitCode.FINDINGS),
     )
 
@@ -297,11 +299,6 @@ def _relative_paths(ctx: MaintainContext, paths: Sequence[Path]) -> List[str]:
     ]
 
 
-def _scan_dirs(ctx: MaintainContext) -> List[Path]:
-    scope = resolve_scan_scope(ctx.options.scope, ctx.config.scanning.default_scope)
-    return build_scope_roots(ctx.repo_root, ctx.config, scope)
-
-
 def _scan_docs(ctx: MaintainContext) -> List[Path]:
     scope = resolve_scan_scope(ctx.options.scope, ctx.config.scanning.default_scope)
     return collect_scoped_documents(
@@ -318,44 +315,37 @@ def _scan_docs(ctx: MaintainContext) -> List[Path]:
     description="Migrate untagged markdown files",
 )
 def _task_migrate_untagged(ctx: MaintainContext) -> TaskResult:
-    from ontos.commands.scaffold import (
-        ScaffoldOptions,
-        _run_scaffold_command,
-        find_untagged_files,
-    )
+    from ontos.commands.scaffold import ScaffoldOptions, _run_scaffold_command
 
-    untagged = find_untagged_files(paths=_scan_dirs(ctx), root=ctx.repo_root)
-    count = len(untagged)
+    apply = ctx.options.changes_files
+    options = ScaffoldOptions(
+        apply=apply,
+        dry_run=not apply,
+        quiet=True,
+        scope=ctx.options.scope,
+        repo_root=ctx.repo_root,
+    )
+    exit_code, _ = _run_scaffold_command(options)
+    changes = _relative_paths(ctx, options.changed)
+    count = len(changes)
     metrics = {"untagged_files": count}
     if count == 0:
-        return _ok("No untagged markdown files found.", metrics=metrics)
-
-    changes = _relative_paths(ctx, untagged)
-    if not ctx.options.changes_files:
-        return _ok(
-            f"Would add Ontos fields to the header of {count} file(s).",
-            metrics=metrics,
-            changes=changes,
-        )
-
-    exit_code, message = _run_scaffold_command(
-        ScaffoldOptions(
-            paths=untagged,
-            apply=True,
-            dry_run=False,
-            quiet=True,
-            json_output=False,
-            repo_root=ctx.repo_root,
-        )
-    )
+        message = "No untagged markdown files found."
+    elif apply:
+        message = f"Scaffolded {count} untagged file(s)."
+    else:
+        message = f"Would add Ontos fields to the header of {count} file(s)."
     if exit_code == 0:
-        return _ok(f"Scaffolded {count} untagged file(s).", metrics=metrics, changes=changes)
+        return _ok(message, metrics=metrics, changes=changes)
 
+    failures = options.runtime_failures
+    if changes:
+        failures = [*failures, message]
     return _fail(
-        f"Failed to migrate untagged files: {message}",
-        details=changes,
+        "Some files cannot be scaffolded: " + "; ".join(failures),
         metrics=metrics,
-        internal=True,
+        changes=changes,
+        internal=exit_code == ExitCode.INTERNAL,
     )
 
 
@@ -385,7 +375,7 @@ def _task_consolidate_logs(ctx: MaintainContext) -> TaskResult:
         return _ok(
             message or "Consolidation complete.",
             metrics=metrics,
-            changes=_relative_paths(ctx, options.selected),
+            changes=_relative_paths(ctx, options.changed),
         )
     return _fail(message or "Consolidation failed.", metrics=metrics, internal=True)
 
@@ -757,9 +747,14 @@ def _task_sync_agents(ctx: MaintainContext) -> TaskResult:
     state = inspect_instruction_file(ctx.repo_root / "AGENTS.md")
     # A damaged file is never changed, so report it the same way either time.
     if not ctx.options.changes_files and state is not InstructionFileState.DAMAGED:
-        return _ok(
-            "Would update the Ontos block in AGENTS.md.", changes=["AGENTS.md"]
-        )
+        if state is InstructionFileState.GENERATED:
+            message = (
+                "Would convert AGENTS.md so that Ontos only manages its own block, "
+                "and save the current file as AGENTS.md.bak."
+            )
+        else:
+            message = "Would update the Ontos block in AGENTS.md."
+        return _ok(message, changes=["AGENTS.md"])
 
     exit_code, message = generate_agents_files(repo_root=ctx.repo_root, connect=False)
     if exit_code == 0:

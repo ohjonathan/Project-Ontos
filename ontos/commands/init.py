@@ -241,7 +241,9 @@ def _run_init_command(options: InitOptions) -> Tuple[int, str]:
     try:
         # 4. Create default config
         config = default_config()
-        if not config_path.exists():
+        if config_path.exists():
+            _back_up(config_path, options)
+        else:
             created_paths.append(config_path)
         save_project_config(config, config_path)
 
@@ -351,7 +353,6 @@ def _generate_initial_context_map(root: Path, config, *, quiet: bool = False) ->
             os.chdir(str(root))
 
             options = MapOptions(
-                output=root / config.paths.context_map,
                 strict=False,
                 json_output=False,
                 quiet=True,  # Suppress verbose output during init
@@ -460,6 +461,7 @@ def _install_hooks(root: Path, options: InitOptions) -> int:
                 if _is_ontos_hook(hook_path):
                     _write_shim_hook(hook_path, hook)
                 elif options.force:
+                    _back_up(hook_path, options)
                     _write_shim_hook(hook_path, hook)
                 else:
                     skipped.append(hook)
@@ -484,6 +486,14 @@ def _install_hooks(root: Path, options: InitOptions) -> int:
             skipped.append(hook)
 
     return 3 if skipped else 0
+
+
+def _back_up(path: Path, options: InitOptions) -> None:
+    from ontos.core.backup import back_up
+
+    backup = back_up(path)
+    if not options.json_output:
+        print(f"Saved your previous {path.name} as {backup.name}", file=sys.stderr)
 
 
 def _is_ontos_hook(path: Path) -> bool:

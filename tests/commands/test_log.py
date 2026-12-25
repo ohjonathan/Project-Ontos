@@ -124,7 +124,12 @@ class TestLogCommandCLI:
 
     @pytest.mark.parametrize(
         "config, noticed",
-        [("LOGS_DIR = 'old-logs'\n", True), ("# LOGS_DIR = 'old-logs'\n", False)],
+        [
+            ("LOGS_DIR = 'old-logs'\n", True),
+            ("LOGS_DIR: str = 'old-logs'\n", True),
+            ("if True:\n    LOGS_DIR = 'old-logs'\n", True),
+            ("# LOGS_DIR = 'old-logs'\n", False),
+        ],
     )
     def test_says_when_a_legacy_logs_dir_is_ignored(self, tmp_path, config, noticed):
         _init_git_project(tmp_path)
@@ -138,6 +143,16 @@ class TestLogCommandCLI:
         assert Path(payload["data"]["path"]).parent.name == "logs"
         assert not (tmp_path / "old-logs").exists()
         assert any("logs_dir" in text for text in payload["warnings"]) is noticed
+
+    def test_says_nothing_once_logs_dir_is_in_the_config(self, tmp_path):
+        from ontos.commands.log import _legacy_logs_dir_notice
+
+        _init_git_project(tmp_path)
+        (tmp_path / "ontos_config.py").write_text("LOGS_DIR = 'x'\n", encoding="utf-8")
+        assert _legacy_logs_dir_notice(tmp_path)
+        with (tmp_path / ".ontos.toml").open("a", encoding="utf-8") as config:
+            config.write("\n[paths]\nlogs_dir = 'docs/sessions'\n")
+        assert _legacy_logs_dir_notice(tmp_path) is None
 
     def test_json_output_has_envelope_keys(self, tmp_path):
         """--json output conforms to v3.3 envelope schema."""

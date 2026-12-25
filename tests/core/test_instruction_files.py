@@ -141,7 +141,7 @@ def test_a_background_sync_never_connects_a_file(tmp_path):
 def test_only_an_outdated_block_is_replaced(tmp_path, newline):
     before = "# Mine\n\nBefore.\n\n"
     after = "\n\nAfter.\n## Session End\nMy own rule.\n"
-    old_block = f"<!-- ontos:start - older wording -->\nOld text\n{BLOCK_END}"
+    old_block = f"<!-- ontos:start - older wording -->\n## Ontos\nOld text\n{BLOCK_END}"
     path = _write(
         tmp_path / "AGENTS.md", (before + old_block + after).replace("\n", newline)
     )
@@ -283,3 +283,85 @@ def test_all_formats_reports_the_worst_result(tmp_path):
     assert "Created" in message
     assert _read(tmp_path / "AGENTS.md") == damaged
     assert (tmp_path / ".cursorrules").exists()
+
+
+def test_markers_in_an_example_are_the_users_text(tmp_path):
+    text = (
+        "# Mine\n\nOntos writes a block like this:\n\n```md\n"
+        f"<!-- ontos:start -->\n...\n{BLOCK_END}\n```\n"
+    )
+    path = _write(tmp_path / "AGENTS.md", text)
+    assert inspect_instruction_file(path) is InstructionFileState.UNCONNECTED
+
+    assert _update(path)[0] == 0
+
+    assert _read(path) == f"{text}\n{INSTRUCTION_BLOCK}\n"
+    assert _update(path) == (0, f"Unchanged {path}")
+
+
+def test_a_small_heading_the_user_added_survives_conversion(tmp_path):
+    section = "#### Deploys\n\nAsk before deploying.\n\n| A |\n|---|\n| 1 |"
+    text = GENERATED_AGENTS.replace("## Core Invariants", f"{section}\n\n## Core Invariants")
+    path = _write(tmp_path / "AGENTS.md", text)
+
+    message = _update(path)[1]
+
+    assert section in _read(path)
+    assert "compare the two" in message
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs file permissions"
+)
+@pytest.mark.parametrize("text", [HAND_WRITTEN, GENERATED_AGENTS])
+def test_a_read_only_file_is_left_alone(tmp_path, text):
+    path = _write(tmp_path / "AGENTS.md", text)
+    path.chmod(0o444)
+
+    code, message = _update(path)
+
+    assert code == 5
+    assert "read-only" in message
+    assert _read(path) == text
+    assert [item.name for item in tmp_path.iterdir()] == ["AGENTS.md"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_a_backup_is_as_private_as_the_original(tmp_path):
+    path = _write(tmp_path / "AGENTS.md", GENERATED_AGENTS)
+    path.chmod(0o600)
+    _update(path)
+    assert stat.S_IMODE((tmp_path / "AGENTS.md.bak").stat().st_mode) == 0o600
+
+
+def test_old_instructions_next_to_the_block_are_pointed_out(tmp_path):
+    text = HAND_WRITTEN + "\n## Ontos Activation\n1. Run `ontos map`.\n"
+    path = _write(tmp_path / "AGENTS.md", text)
+    assert "older Ontos version" in _update(path)[1]
+    assert _read(path).startswith(text)
+
+
+def test_claude_block_goes_through_a_symlink(tmp_path):
+    (tmp_path / ".ontos.toml").write_text("")
+    target = _write(tmp_path / "AGENTS.md", HAND_WRITTEN)
+    link = tmp_path / "CLAUDE.md"
+    try:
+        link.symlink_to("AGENTS.md")
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+    assert generate_claude_file(repo_root=tmp_path)[0] == 0
+
+    assert link.is_symlink()
+    assert _read(target) == f"{HAND_WRITTEN}\n{INSTRUCTION_BLOCK}\n"
+
+
+def test_options_still_accept_force():
+    from ontos.commands.agents import AgentsOptions
+    from ontos.commands.export import ExportOptions
+    from ontos.commands.export_claude import ExportClaudeOptions
+
+    # `force` was the second positional field up to v5.0.2.
+    assert AgentsOptions(None, True, "cursor").format == "cursor"
+    assert ExportOptions(None, True).output_path is None
+    assert ExportClaudeOptions(None, True, True).quiet is True

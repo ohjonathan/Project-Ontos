@@ -693,36 +693,13 @@ def check_cli_availability(repo_root: Optional[Path] = None) -> CheckResult:
             message=f"ontos {path_version} available at {ontos_path}",
         )
 
-    # Check if python -m ontos works
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "ontos", "--version"],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
-        if result.returncode == 0:
-            module_version = _extract_cli_version(result.stdout, result.stderr)
-            if module_version is None:
-                return CheckResult(
-                    name="cli_availability",
-                    status="warning",
-                    message="'python -m ontos' returned an unrecognized version",
-                    details=(result.stdout or result.stderr).strip() or "No version output",
-                )
-            return CheckResult(
-                name="cli_availability",
-                status="success",
-                message=f"ontos {module_version} available via 'python -m ontos'",
-            )
-    except Exception:
-        pass
-
     return CheckResult(
         name="cli_availability",
-        status="warning",
-        message="ontos not in PATH",
-        details="Install with 'pip install ontos' or use 'python -m ontos'"
+        status="success",
+        message=(
+            f"ontos {running_version} is running, but there is no ontos command on "
+            f"PATH. Use '{sys.executable} -m ontos'"
+        ),
     )
 
 
