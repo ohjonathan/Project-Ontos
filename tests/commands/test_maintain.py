@@ -50,11 +50,11 @@ def _build_context(tmp_path: Path, **option_overrides) -> MaintainContext:
 def test_default_registry_has_expected_order():
     assert list_registered_tasks() == [
         "migrate_untagged",
+        "consolidate_logs",
         "regenerate_map",
         "health_check",
         "curation_stats",
         "promote_check",
-        "consolidate_logs",
         "review_proposals",
         "check_links",
         "sync_agents",
@@ -248,9 +248,14 @@ def test_maintain_consolidate_self_heals_generated_narrative_history(
     )
     history_path.write_text(original_history, encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    ctx = _build_context(tmp_path)
 
-    result = _task_consolidate_logs(ctx)
+    preview = _task_consolidate_logs(_build_context(tmp_path))
+    assert preview.changes == ["docs/logs/2020-01-01-log-1.md"]
+    assert history_path.read_text(encoding="utf-8") == original_history
+    assert len(list(logs_dir.glob("*.md"))) == 2
+    assert not (tmp_path / "docs" / "archive").exists()
+
+    result = _task_consolidate_logs(_build_context(tmp_path, apply=True))
 
     history = history_path.read_text(encoding="utf-8")
     assert result.status == "success"
@@ -269,7 +274,7 @@ def test_maintain_consolidate_self_heals_generated_narrative_history(
 
 def test_sync_agents_runs_only_for_an_outdated_block(tmp_path):
     _init_project(tmp_path)
-    ctx = _build_context(tmp_path)
+    ctx = _build_context(tmp_path, apply=True)
     agents_path = tmp_path / "AGENTS.md"
     assert _condition_agents_stale(ctx) == (False, "AGENTS.md not found")
 
@@ -287,6 +292,9 @@ def test_sync_agents_runs_only_for_an_outdated_block(tmp_path):
         encoding="utf-8",
     )
     assert _condition_agents_stale(ctx)[0] is True
+    outdated = agents_path.read_text(encoding="utf-8")
+    assert _task_sync_agents(_build_context(tmp_path)).changes == ["AGENTS.md"]
+    assert agents_path.read_text(encoding="utf-8") == outdated
     assert _task_sync_agents(ctx).status == "success"
     assert agents_path.read_text(encoding="utf-8").startswith(hand_written)
     assert _condition_agents_stale(ctx) == (False, "AGENTS.md is up to date")
@@ -505,6 +513,27 @@ def test_maintain_skip_accepts_comma_separated_list(tmp_path, monkeypatch):
 
     assert exit_code == 0
     assert executed == []
+
+
+def test_maintain_lists_changes_and_writes_only_with_apply(tmp_path, monkeypatch, capsys):
+    _init_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    note = tmp_path / "docs" / "note.md"
+    note.write_text("# Note\n", encoding="utf-8")
+
+    for options in (
+        MaintainOptions(json_output=True),
+        MaintainOptions(json_output=True, dry_run=True, apply=True),
+    ):
+        maintain_command(options)
+        data = json.loads(capsys.readouterr().out)["data"]
+        assert data["applied"] is False
+        assert data["tasks"][0]["changes"] == ["docs/note.md"]
+        assert note.read_text(encoding="utf-8") == "# Note\n"
+
+    maintain_command(MaintainOptions(json_output=True, apply=True))
+    assert json.loads(capsys.readouterr().out)["data"]["applied"] is True
+    assert "id: note" in note.read_text(encoding="utf-8")
 
 
 def test_maintain_dry_run_cli_executes(tmp_path):

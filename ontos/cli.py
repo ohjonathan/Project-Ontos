@@ -363,7 +363,7 @@ def _register_maintain(subparsers, parent):
     p.add_argument(
         "--dry-run", "-n",
         action="store_true",
-        help="Report tasks without executing them"
+        help="List file changes and tasks without running anything"
     )
     p.add_argument(
         "--fix-frontmatter-enums",
@@ -373,7 +373,7 @@ def _register_maintain(subparsers, parent):
     p.add_argument(
         "--apply",
         action="store_true",
-        help="Apply the selected maintenance repair workflow"
+        help="Make the listed changes to your files (default: only list them)"
     )
     p.add_argument(
         "--skip",
@@ -382,8 +382,8 @@ def _register_maintain(subparsers, parent):
         metavar="TASK_NAME",
         help=(
             "Skip a maintenance task (repeatable or comma-separated). "
-            "Tasks: migrate_untagged, regenerate_map, health_check, "
-            "curation_stats, consolidate_logs, review_proposals, "
+            "Tasks: migrate_untagged, consolidate_logs, regenerate_map, "
+            "health_check, curation_stats, promote_check, review_proposals, "
             "check_links, sync_agents"
         )
     )
