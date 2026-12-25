@@ -8,9 +8,7 @@ Phase 2 Decomposition - Created from Phase2-Implementation-Spec.md Section 4.11
 """
 
 from __future__ import annotations
-import importlib.util
 import re
-import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -67,40 +65,19 @@ class LogOptions:
     quiet: bool = False
 
 
-def _load_legacy_logs_dir(project_root: Path) -> Optional[Path]:
-    """Load the project-local legacy LOGS_DIR without leaking import state."""
-    candidates = (
-        project_root / "ontos_config.py",
-        project_root / ".ontos" / "scripts" / "ontos_config.py",
-    )
-    config_path = next((path for path in candidates if path.is_file()), None)
-    if config_path is None:
-        return None
-
-    module_name = "_ontos_project_legacy_config"
-    spec = importlib.util.spec_from_file_location(module_name, config_path)
-    if spec is None or spec.loader is None:
-        return None
-
-    module = importlib.util.module_from_spec(spec)
-    scripts_dir = str(config_path.parent)
-    previous_defaults = sys.modules.pop("ontos_config_defaults", None)
-    sys.path.insert(0, scripts_dir)
-    try:
+def _legacy_logs_dir_notice(project_root: Path) -> Optional[str]:
+    """Say so when LOGS_DIR is set in an ``ontos_config.py`` Ontos no longer reads."""
+    for relative in ("ontos_config.py", ".ontos/scripts/ontos_config.py"):
         try:
-            spec.loader.exec_module(module)
-        except ImportError:
-            return None
-        value = getattr(module, "LOGS_DIR", None)
-        return Path(value) if value is not None else None
-    finally:
-        try:
-            sys.path.remove(scripts_dir)
-        except ValueError:  # pragma: no cover - defensive against import hooks
-            pass
-        sys.modules.pop("ontos_config_defaults", None)
-        if previous_defaults is not None:
-            sys.modules["ontos_config_defaults"] = previous_defaults
+            text = (project_root / relative).read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            continue
+        if re.search(r"^LOGS_DIR\s*=", text, re.MULTILINE):
+            return (
+                f"Ontos no longer runs {relative}, so its LOGS_DIR is ignored. "
+                "Set logs_dir under [paths] in .ontos.toml instead."
+            )
+    return None
 
 
 def create_session_log(
@@ -150,15 +127,8 @@ def create_session_log(
     # Combine content
     content = f"---\n{frontmatter}\n---\n\n{body}"
     
-    # Preserve the legacy LOGS_DIR precedence from v4.7.0 while adding the
-    # modern .ontos.toml path that the command previously ignored.  Existing
-    # projects with both configurations therefore keep their current archive.
-    legacy_logs_dir = _load_legacy_logs_dir(project_root)
-    if legacy_logs_dir is None:
-        config = load_project_config(repo_root=project_root)
-        configured_logs_dir = Path(config.paths.logs_dir)
-    else:
-        configured_logs_dir = legacy_logs_dir
+    config = load_project_config(repo_root=project_root)
+    configured_logs_dir = Path(config.paths.logs_dir)
 
     # Keep the configured path lexical so the no-follow writer can reject
     # symlinked path components instead of resolving through them.
@@ -406,7 +376,7 @@ def log_command(options: LogOptions) -> int:
             error_code = "E_CONFIG_ERROR"
             message = (
                 f"Refusing unsafe logs_dir for {output_path}: {exc}. "
-                "Configure LOGS_DIR or [paths].logs_dir as a real directory "
+                "Configure [paths].logs_dir as a real directory "
                 "inside the workspace, then retry."
             )
         else:
@@ -425,42 +395,27 @@ def log_command(options: LogOptions) -> int:
             output.error(message)
         return int(exit_code)
 
-    # Create marker for pre-push enforcement (best effort, but visible when
-    # skipped so a later pre-push refusal is not surprising).
-    marker_warning = _create_archive_marker(project_root, output_path)
-    result_exit_code = 3 if marker_warning else 0
+    notice = _legacy_logs_dir_notice(project_root)
 
     # Output result
     if options.json_output:
         emit_command_success(
             command="log",
-            exit_code=result_exit_code,
+            exit_code=int(ExitCode.CLEAN),
             message="Session log created",
             data={
                 "path": str(output_path),
                 "log_id": output_path.stem,
             },
-            warnings=[marker_warning] if marker_warning else [],
-            result_status="warnings" if marker_warning else "clean",
+            warnings=[notice] if notice else [],
+            result_status="clean",
         )
     elif not options.quiet:
         output.success(f"Session log created: {output_path}")
-        if marker_warning:
-            output.warning(marker_warning)
+        if notice:
+            output.warning(notice)
 
-    return result_exit_code
-
-
-def _create_archive_marker(project_root: Path, log_path: Path) -> None:
-    """Create the marker safely; failure remains non-fatal for compatibility."""
-    marker_path = project_root / ".ontos" / "session_archived"
-    try:
-        context = SessionContext(repo_root=project_root, config={})
-        context.buffer_write(marker_path, str(log_path))
-        context.commit()
-    except (OSError, RuntimeError, ValueError):
-        # Non-fatal: marker creation failure shouldn't break logging
-        pass
+    return int(ExitCode.CLEAN)
 
 
 def _write_log_exclusively(

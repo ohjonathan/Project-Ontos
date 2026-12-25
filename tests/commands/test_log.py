@@ -84,21 +84,6 @@ class TestCreateSessionLog:
         )
         assert path.parent == (tmp_path / "var" / "audit-logs")
 
-    def test_preserves_legacy_logs_dir_precedence(self, tmp_path, monkeypatch):
-        _init_git_project(tmp_path)
-        (tmp_path / "ontos_config.py").write_text(
-            "LOGS_DIR = 'legacy/session-logs'\n",
-            encoding="utf-8",
-        )
-
-        _, path = create_session_log(
-            tmp_path,
-            EndSessionOptions(topic="legacy"),
-            {"branch": "main"},
-        )
-
-        assert path.parent == tmp_path / "legacy" / "session-logs"
-
     def test_frontmatter_round_trips_adversarial_values(self, tmp_path):
         _init_git_project(tmp_path)
         options = EndSessionOptions(
@@ -135,9 +120,24 @@ class TestLogCommandCLI:
         )
         result = _run_ontos(tmp_path, "log", "--auto")
         assert result.returncode == 0
-        marker = tmp_path / ".ontos" / "session_archived"
-        assert marker.is_file()
-        assert Path(marker.read_text(encoding="utf-8")).is_file()
+        assert len(list((tmp_path / "docs" / "logs").glob("*.md"))) == 1
+
+    @pytest.mark.parametrize(
+        "config, noticed",
+        [("LOGS_DIR = 'old-logs'\n", True), ("# LOGS_DIR = 'old-logs'\n", False)],
+    )
+    def test_says_when_a_legacy_logs_dir_is_ignored(self, tmp_path, config, noticed):
+        _init_git_project(tmp_path)
+        subprocess.run(["git", "init"], cwd=tmp_path, capture_output=True)
+        (tmp_path / "ontos_config.py").write_text(config, encoding="utf-8")
+
+        result = _run_ontos(tmp_path, "log", "--auto", "--json")
+
+        payload = json.loads(result.stdout)
+        assert result.returncode == payload["exit_code"] == 0
+        assert Path(payload["data"]["path"]).parent.name == "logs"
+        assert not (tmp_path / "old-logs").exists()
+        assert any("logs_dir" in text for text in payload["warnings"]) is noticed
 
     def test_json_output_has_envelope_keys(self, tmp_path):
         """--json output conforms to v3.3 envelope schema."""
@@ -269,7 +269,7 @@ class TestLogCommandCLI:
         result = _run_ontos(tmp_path, "log", "--auto")
 
         assert result.returncode == 2
-        assert "Configure LOGS_DIR or [paths].logs_dir" in result.stderr
+        assert "Configure [paths].logs_dir" in result.stderr
         assert sentinel.read_text(encoding="utf-8") == "do not change"
         assert list(outside_logs.glob("*.md")) == []
 
@@ -285,26 +285,3 @@ class TestLogCommandCLI:
         assert result.returncode == 2
         assert "Refusing unsafe paths.logs_dir configuration" in result.stderr
         assert "inside the workspace" in result.stderr
-
-    @pytest.mark.skipif(not hasattr(os, "symlink"), reason="symlinks unavailable")
-    def test_archive_marker_symlink_preserves_legacy_success_contract(
-        self,
-        tmp_path,
-    ):
-        _init_git_project(tmp_path)
-        subprocess.run(["git", "init"], cwd=tmp_path, capture_output=True)
-        outside = tmp_path.parent / f"{tmp_path.name}-marker-outside"
-        outside.mkdir()
-        sentinel = outside / "session_archived"
-        sentinel.write_text("do not change", encoding="utf-8")
-        (tmp_path / ".ontos").symlink_to(outside, target_is_directory=True)
-
-        result = _run_ontos(tmp_path, "log", "--auto", "--json")
-
-        assert result.returncode == 0
-        payload = json.loads(result.stdout)
-        assert payload["schema_version"] == "4.0"
-        assert payload["exit_code"] == 0
-        assert payload["result"]["status"] == "clean"
-        assert Path(payload["data"]["path"]).is_file()
-        assert sentinel.read_text(encoding="utf-8") == "do not change"

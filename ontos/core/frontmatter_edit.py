@@ -147,6 +147,36 @@ def patch_frontmatter_fields(content: str, updates: Mapping[str, Any]) -> str:
     return prefix + f"---{new_frontmatter}---{split.body}"
 
 
+def read_header(content: str) -> Mapping[str, Any]:
+    """Parse a document's header the way the document loader does.
+
+    A byte-order mark or blank lines before the header are allowed. Raises
+    ``ValueError`` if the header is not valid.
+    """
+    return parse_frontmatter_content(content.lstrip("\ufeff").lstrip())[0]
+
+
+def add_header_fields(content: str, fields: Mapping[str, Any]) -> str:
+    """Add header fields without changing anything already in the document.
+
+    Fields the header already has keep their value. A document without a
+    header gets a new one above its unchanged text.
+    """
+    from ontos.core.schema import serialize_frontmatter
+
+    normalized = content.lstrip("\ufeff").lstrip()
+    if _split_frontmatter(normalized).has_frontmatter:
+        present = read_header(content)
+        return patch_frontmatter_fields(
+            content, {key: value for key, value in fields.items() if key not in present}
+        )
+    bom = "\ufeff" if content.startswith("\ufeff") else ""
+    header = f"---\n{serialize_frontmatter(dict(fields))}\n---\n\n"
+    if "\r\n" in content:
+        header = header.replace("\n", "\r\n")
+    return bom + header + content[len(bom):]
+
+
 def _serialize_field_lines(key: str, value: Any, line_ending: str) -> List[str]:
     from ontos.core.schema import serialize_frontmatter
 

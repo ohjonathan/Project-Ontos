@@ -492,9 +492,8 @@ def get_source(
 
     Resolution order:
     1. ONTOS_SOURCE environment variable
-    2. DEFAULT_SOURCE in config
-    3. git config user.name (via provider)
-    4. None (caller should prompt)
+    2. git config user.name (via provider)
+    3. None (caller should prompt)
 
     Args:
         git_username_provider: Optional callback that returns git user.name or None.
@@ -507,15 +506,7 @@ def get_source(
     if env_source:
         return env_source
 
-    # 2. Config default
-    try:
-        from ontos_config import DEFAULT_SOURCE
-        if DEFAULT_SOURCE:
-            return DEFAULT_SOURCE
-    except (ImportError, AttributeError):
-        pass
-
-    # 3. Git user name via provider
+    # 2. Git user name via provider
     if git_username_provider is not None:
         try:
             git_username = git_username_provider()
@@ -524,7 +515,7 @@ def get_source(
         except Exception:
             pass
 
-    # 4. Caller should prompt
+    # 3. Caller should prompt
     return None
 
 

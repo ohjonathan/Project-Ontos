@@ -1,7 +1,7 @@
 """Native consolidate command implementation."""
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -47,6 +47,7 @@ class ConsolidateOptions:
     quiet: bool = False
     all: bool = False
     json_output: bool = False
+    selected: List[Path] = field(default_factory=list)  # filled in by the run
 
 
 def find_logs_to_consolidate(options: ConsolidateOptions, logs_dir: Path, load_result=None) -> List[Tuple[Path, str, dict]]:
@@ -303,6 +304,7 @@ def _run_consolidate_command(options: ConsolidateOptions) -> Tuple[int, str]:
         logs_dir,
         load_result=load_result,
     )
+    options.selected = [path for path, _, _ in logs_to_consolidate]
     if not logs_to_consolidate:
         if not options.quiet:
             output.success("Nothing to consolidate.")

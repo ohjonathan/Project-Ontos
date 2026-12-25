@@ -396,8 +396,20 @@ def export_graph(
                 code="E_READ_ONLY",
             )
         resolved_path, rel_path = _resolve_workspace_path(cache.workspace_root, export_to_file)
+        if resolved_path.suffix != ".json" or ".git" in Path(rel_path).parts:
+            raise OntosUserError(
+                "export_to_file must name a new .json file outside .git.",
+                code="E_INVALID_PATH",
+            )
         resolved_path.parent.mkdir(parents=True, exist_ok=True)
-        resolved_path.write_text(json.dumps(ordered_payload, indent=2), encoding="utf-8")
+        try:
+            with resolved_path.open("x", encoding="utf-8") as handle:
+                json.dump(ordered_payload, handle, indent=2)
+        except FileExistsError as exc:
+            raise OntosUserError(
+                f"File already exists: {rel_path}. Choose a new file name.",
+                code="E_FILE_EXISTS",
+            ) from exc
         return {
             "success": True,
             "path": rel_path,

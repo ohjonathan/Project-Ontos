@@ -185,11 +185,7 @@ def load_common_concepts(docs_dir: str = None) -> set:
         Set of known concept strings.
     """
     if docs_dir is None:
-        try:
-            from ontos_config import DOCS_DIR
-            docs_dir = DOCS_DIR
-        except ImportError:
-            docs_dir = 'docs'
+        docs_dir = 'docs'
 
     possible_paths = [
         os.path.join(docs_dir, 'reference', 'Common_Concepts.md'),

@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Tuple
 
-from ontos.core.claude_template import CLAUDE_MD_TEMPLATE
 from ontos.core.instruction_artifacts import generate_claude_file
 from ontos.io.files import find_project_root
 
@@ -17,22 +16,21 @@ from ontos.io.files import find_project_root
 class ExportClaudeOptions:
     """Options for export claude command."""
     output_path: Optional[Path] = None
-    force: bool = False
     quiet: bool = False
     json_output: bool = False
 
 
 def _run_export_claude_command(options: ExportClaudeOptions) -> Tuple[int, str]:
     """
-    Generate CLAUDE.md file.
+    Create CLAUDE.md or update its Ontos block.
 
     Returns:
         Tuple of (exit_code, message)
 
     Exit Codes:
         0: Success
-        1: File exists (use --force)
-        2: Configuration error
+        2: Configuration error, or an Ontos block that needs manual repair
+        5: The file could not be written
     """
     try:
         repo_root = find_project_root()
@@ -43,5 +41,4 @@ def _run_export_claude_command(options: ExportClaudeOptions) -> Tuple[int, str]:
     return generate_claude_file(
         repo_root=repo_root,
         output_path=options.output_path,
-        force=options.force,
     )

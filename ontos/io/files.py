@@ -146,25 +146,32 @@ def scan_documents(
         for md_file in dir_path.rglob("*.md"):
             if exclude_transient and _is_transient_markdown_candidate(md_file):
                 continue
-            # Check skip patterns against full path for robust matching
-            skip = False
-            path_str = str(md_file)
-            rel_parts = _relative_segments(md_file, workspace_root, dir_path)
-            for pattern in skip_patterns:
-                if (
-                    fnmatch(path_str, pattern)
-                    or md_file.match(pattern)
-                    or _matches_segment_run(rel_parts, pattern)
-                ):
-                    skip = True
-                    break
-            if not skip:
+            if not matches_skip_pattern(
+                md_file, skip_patterns, workspace_root, dir_path
+            ):
                 resolved = md_file.resolve()
                 if workspace_resolved is not None and not resolved.is_relative_to(workspace_resolved):
                     continue
                 results.add(resolved)
 
     return sorted(list(results))
+
+
+def matches_skip_pattern(
+    path: Path,
+    skip_patterns: List[str],
+    workspace_root: Optional[Path],
+    scan_root: Path,
+) -> bool:
+    """Whether a configured skip pattern excludes this file."""
+    rel_parts = _relative_segments(path, workspace_root, scan_root)
+    return any(
+        # Check against the full path too, for robust matching.
+        fnmatch(str(path), pattern)
+        or path.match(pattern)
+        or _matches_segment_run(rel_parts, pattern)
+        for pattern in skip_patterns
+    )
 
 
 def _relative_segments(
@@ -291,7 +298,7 @@ def load_frontmatter(
     return None, None
 
 
-def _is_validation_excluded_by_name(path: Path) -> bool:
+def is_document_only_with_id(path: Path) -> bool:
     # (#117) README.md / *_template.md sit alongside data docs in typed
     # subdirs but rarely declare valid frontmatter; treating them as docs
     # produces noise like "Log missing fields: branch" on README.md.
@@ -367,7 +374,7 @@ def load_documents(
                 # Apply the existing README/template exclusion before the
                 # canonical validator sees fallback stems such as `_template`.
                 if (
-                    _is_validation_excluded_by_name(path)
+                    is_document_only_with_id(path)
                     and not _content_has_explicit_id(content, frontmatter_parser)
                 ):
                     continue
@@ -379,7 +386,7 @@ def load_documents(
                 # frontmatter field (escape hatch for repos that intentionally
                 # track these). Silently drop both the doc and any parser
                 # warnings the file produced so the loader stays quiet.
-                if _is_validation_excluded_by_name(path) and not _has_explicit_id(doc):
+                if is_document_only_with_id(path) and not _has_explicit_id(doc):
                     continue
 
                 issues.extend(doc_issues)

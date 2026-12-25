@@ -1,5 +1,8 @@
 import json
 
+import pytest
+
+from ontos.core.errors import OntosUserError
 from ontos.mcp import tools
 
 from tests.mcp_helpers import build_cache, create_workspace
@@ -36,3 +39,19 @@ def test_export_graph_file_write_takes_precedence(tmp_path):
     }
     written = json.loads(export_path.read_text(encoding="utf-8"))
     assert written["schema_version"] == "ontos-export-v1"
+
+
+@pytest.mark.parametrize("target", ["docs/kernel.md", "package.json", ".git/new.json", "new.md"])
+def test_export_graph_only_creates_new_json_files(tmp_path, target):
+    root = create_workspace(tmp_path)
+    (root / "package.json").write_text('{"name": "mine"}', encoding="utf-8")
+    (root / ".git").mkdir(exist_ok=True)
+    before = {
+        path: path.read_bytes() for path in root.rglob("*") if path.is_file()
+    }
+
+    with pytest.raises(OntosUserError):
+        tools.export_graph(build_cache(root), export_to_file=target)
+
+    after = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    assert after == before

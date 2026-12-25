@@ -2,16 +2,24 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Set, Tuple
 
 from ontos.core.config import ConfigError
-from ontos.core.curation import create_scaffold, load_ontosignore, should_ignore
-from ontos.core.schema import serialize_frontmatter
 from ontos.core.context import SessionContext
+from ontos.core.curation import create_scaffold, load_ontosignore
+from ontos.core.errors import OntosUserError
+from ontos.core.frontmatter_edit import (
+    add_header_fields,
+    read_header,
+    read_utf8_for_mutation,
+)
 from ontos.io.config import load_project_config
-from ontos.io.files import find_project_root, scan_documents, load_documents, load_frontmatter
+from ontos.io.files import (
+    find_project_root,
+    is_document_only_with_id,
+    scan_documents,
+)
 from ontos.io.scan_scope import collect_scoped_documents, resolve_scan_scope
-from ontos.io.yaml import parse_frontmatter_content
 from ontos.ui.json_output import ExitCode
 from ontos.ui.output import OutputHandler
 
@@ -23,6 +31,9 @@ DEFAULT_IGNORES = [
     '__pycache__', '.pytest_cache', '.mypy_cache',
     'dist', 'build', '.tox', '.eggs',
 ]
+
+# Agents read these files themselves; they are not documents to catalogue.
+INSTRUCTION_FILES = {"agents.md", "claude.md"}
 
 
 @dataclass
@@ -60,7 +71,9 @@ def _find_untagged_files_with_failures(
     root: Optional[Path] = None,
     scope: Optional[str] = None,
 ) -> Tuple[List[Path], List[ScaffoldFailure]]:
-    """Find markdown files without valid frontmatter.
+    """Find markdown files whose header has no ``id``.
+
+    A file that cannot be read is reported and does not hide the others.
 
     Args:
         paths: Specific files/directories, or None for default scan
@@ -69,112 +82,80 @@ def _find_untagged_files_with_failures(
     Returns:
         Tuple of (paths needing scaffolding, classified failures)
     """
-    root = root or find_project_root()
+    root = (root or find_project_root()).resolve()
     failures: List[ScaffoldFailure] = []
-    if paths:
-        # Filter only existing markdown files from provided paths
-        search_paths = []
-        for p in paths:
-            if not p.is_absolute():
-                p = root / p
-            if p.is_file() and p.suffix == ".md":
-                search_paths.append(p)
-            elif p.is_dir():
-                try:
-                    search_paths.extend(
-                        scan_documents([p], skip_patterns=load_ontosignore(root))
-                    )
-                except OSError as exc:
-                    failures.append(
-                        ScaffoldFailure(f"{p}: {exc}", ExitCode.INTERNAL)
-                    )
-                except Exception as exc:
-                    failures.append(
-                        ScaffoldFailure(f"{p}: {exc}", ExitCode.INTERNAL)
-                    )
-            else:
-                failures.append(
-                    ScaffoldFailure(
-                        f"Path is not an existing Markdown file or directory: {p}",
-                        ExitCode.USAGE,
-                    )
-                )
-        # Deduplicate and sort
-        files = sorted(list(set(search_paths)))
-    else:
-        # Default scan from configured scope
-        try:
-            config = load_project_config(repo_root=root)
-            effective_scope = resolve_scan_scope(scope, config.scanning.default_scope)
-            ignore_patterns = load_ontosignore(root)
-            files = collect_scoped_documents(
-                root,
-                config,
-                effective_scope,
-                base_skip_patterns=ignore_patterns,
-            )
-        except ConfigError as exc:
-            return [], [ScaffoldFailure(str(exc), ExitCode.USAGE)]
-        except OSError as exc:
-            return [], [ScaffoldFailure(str(exc), ExitCode.INTERNAL)]
-        except Exception as exc:
-            return [], [ScaffoldFailure(str(exc), ExitCode.INTERNAL)]
-
+    named: Set[Path] = set()  # files the caller asked for by name
+    found: Set[Path] = set()
     try:
-        load_result = load_documents(files, parse_frontmatter_content)
+        config = load_project_config(repo_root=root)
+        skip_patterns = [*config.scanning.skip_patterns, *load_ontosignore(root)]
+        if not paths:
+            found.update(
+                collect_scoped_documents(
+                    root,
+                    config,
+                    resolve_scan_scope(scope, config.scanning.default_scope),
+                    base_skip_patterns=skip_patterns,
+                )
+            )
+    except ConfigError as exc:
+        return [], [ScaffoldFailure(str(exc), ExitCode.USAGE)]
     except Exception as exc:
         return [], [ScaffoldFailure(str(exc), ExitCode.INTERNAL)]
-    if load_result.has_fatal_errors:
-        # We can't safely scaffold if the graph is broken
-        for issue in load_result.issues:
-            if issue.code in {"parse_error", "io_error"}:
-                failures.append(
-                    ScaffoldFailure(
-                        f"{issue.path}: {issue.message}" if issue.path else issue.message,
-                        ExitCode.INTERNAL
-                        if issue.code == "io_error"
-                        else ExitCode.USAGE,
+
+    for path in paths or []:
+        if not path.is_absolute():
+            path = root / path
+        if path.is_file() and path.suffix == ".md":
+            named.add(path.resolve())
+        elif path.is_dir():
+            try:
+                found.update(
+                    scan_documents(
+                        [path.resolve()],
+                        skip_patterns=skip_patterns,
+                        workspace_root=root,
                     )
                 )
-        return [], failures
-    # Duplicate IDs are intentionally tolerated in scaffold context.
-    # Scaffold creates new files and only needs the existing ID set for
-    # collision avoidance — first-wins resolution is sufficient.
+            except Exception as exc:
+                failures.append(ScaffoldFailure(f"{path}: {exc}", ExitCode.INTERNAL))
+        else:
+            failures.append(
+                ScaffoldFailure(
+                    f"Path is not an existing Markdown file or directory: {path}",
+                    ExitCode.USAGE,
+                )
+            )
 
+    context_map = (root / config.paths.context_map).resolve()
     untagged = []
-    for f in files:
-        # Skip hidden directories except .ontos and .ontos-internal
-        try:
-            rel_path = f.relative_to(root)
-        except ValueError:
-            rel_path = f
+    for path in sorted(named | found):
+        rel_path = path.relative_to(root) if path.is_relative_to(root) else path
 
+        # Skip hidden directories except .ontos and .ontos-internal
         if any(part.startswith('.') for part in rel_path.parts[:-1]):
-            if '.ontos' not in str(f) and '.ontos-internal' not in str(f):
+            if '.ontos' not in str(path):
                 continue
 
         # Skip DEFAULT_IGNORES directories (safety: prevents modifying dependency files)
         if any(ignore in rel_path.parts for ignore in DEFAULT_IGNORES):
             continue
 
-        # Check for frontmatter using canonical loader
+        if path == context_map:
+            continue
+        if path not in named and (
+            is_document_only_with_id(path) or path.name.lower() in INSTRUCTION_FILES
+        ):
+            continue
+
         try:
-            fm, raw_content = load_frontmatter(f, parse_frontmatter_content)
-            if not raw_content or not raw_content.strip():
-                continue
-            
-            if not fm or 'id' not in fm:
-                untagged.append(f)
+            content = read_utf8_for_mutation(path)
+            if content.strip("\ufeff \t\r\n") and "id" not in read_header(content):
+                untagged.append(path)
         except OSError as exc:
-            failures.append(
-                ScaffoldFailure(f"{f}: {exc}", ExitCode.INTERNAL)
-            )
-            continue
-        except (UnicodeDecodeError, ValueError) as exc:
-            failures.append(
-                ScaffoldFailure(f"{f}: {exc}", ExitCode.USAGE)
-            )
-            continue
+            failures.append(ScaffoldFailure(f"{rel_path}: {exc}", ExitCode.INTERNAL))
+        except (OntosUserError, ValueError) as exc:
+            failures.append(ScaffoldFailure(f"{rel_path}: {exc}", ExitCode.USAGE))
 
     return untagged, failures
 
@@ -184,7 +165,7 @@ def find_untagged_files(
     root: Optional[Path] = None,
     scope: Optional[str] = None,
 ) -> List[Path]:
-    """Find markdown files without valid frontmatter."""
+    """Find markdown files whose header has no ``id``."""
     files, _ = _find_untagged_files_with_failures(paths=paths, root=root, scope=scope)
     return files
 
@@ -205,20 +186,14 @@ def _scaffold_file_with_failure(
         (success, fm_dict, error_message) tuple
     """
     try:
-        content = path.read_text(encoding="utf-8")
-        fm = create_scaffold(path, content)
-        
-        if dry_run:
-            return True, fm, None
-            
-        fm_yaml = serialize_frontmatter(fm)
-        new_content = f"---\n{fm_yaml}\n---\n\n{content}"
-        
-        ctx.buffer_write(path, new_content)
-        return True, fm, None
+        content = read_utf8_for_mutation(path)
+        new_content = add_header_fields(content, create_scaffold(path, content))
+        if not dry_run:
+            ctx.buffer_write(path, new_content)
+        return True, dict(read_header(new_content)), None
     except OSError as exc:
         return False, None, ScaffoldFailure(str(exc), ExitCode.INTERNAL)
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (OntosUserError, ValueError) as exc:
         return False, None, ScaffoldFailure(str(exc), ExitCode.USAGE)
     except Exception as exc:
         return False, None, ScaffoldFailure(str(exc), ExitCode.INTERNAL)
@@ -313,7 +288,7 @@ def _run_scaffold_command(options: ScaffoldOptions) -> Tuple[int, str]:
                     print(f"\n  {rel_path}")
                     print(f"    id: {fm.get('id')}")
                     print(f"    type: {fm.get('type')}")
-                    print(f"    status: scaffold")
+                    print(f"    status: {fm.get('status')}")
                 success_count += 1
             else:
                 failure = failure or ScaffoldFailure("unknown error", ExitCode.INTERNAL)

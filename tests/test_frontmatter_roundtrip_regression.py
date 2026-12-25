@@ -66,7 +66,7 @@ def test_all_frontmatter_writer_modules_use_the_safe_pipeline() -> None:
     root = Path(__file__).resolve().parents[1]
     serializer_writers = {
         "ontos/commands/stub.py": "serialize_frontmatter",
-        "ontos/commands/scaffold.py": "serialize_frontmatter",
+        "ontos/commands/scaffold.py": "add_header_fields",
         "ontos/commands/log.py": "serialize_frontmatter",
         "ontos/commands/retrofit.py": "dump_yaml",
         "ontos/commands/promote.py": "patch_frontmatter_fields",

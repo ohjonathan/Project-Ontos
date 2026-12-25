@@ -1,111 +1,57 @@
-"""Regression tests for legacy config compatibility and proposals API exports."""
+"""Ontos never runs a project's ``ontos_config.py``."""
 
 import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+CALL_EVERY_FORMER_IMPORT_SITE = """
+from pathlib import Path
+from ontos.commands.log import EndSessionOptions, create_session_log
+from ontos.core.config import get_source
+from ontos.core.context import SessionContext
+from ontos.core.frontmatter import load_common_concepts
+from ontos.core.paths import resolve_config
 
-def _run_python(code: str, extra_pythonpath: Optional[Path] = None) -> subprocess.CompletedProcess:
-    """Run python snippet with controlled PYTHONPATH."""
-    pythonpath_parts = [str(PROJECT_ROOT)]
-    if extra_pythonpath is not None:
-        pythonpath_parts.insert(0, str(extra_pythonpath))
+root = Path.cwd()
+SessionContext.from_repo(root)
+load_common_concepts()
+get_source()
+print(resolve_config("LOGS_DIR", "fallback"))
+_, path = create_session_log(root, EndSessionOptions(topic="t"), {"branch": "main"})
+print(path.parent.relative_to(root).as_posix())
+"""
 
-    env = os.environ.copy()
-    env["PYTHONPATH"] = os.pathsep.join(pythonpath_parts)
 
-    return subprocess.run(
-        [sys.executable, "-c", code],
-        cwd=PROJECT_ROOT,
+def test_project_config_code_is_never_run(tmp_path):
+    planted = "from pathlib import Path\nPath('executed').touch()\nLOGS_DIR = 'elsewhere'\n"
+    scripts = tmp_path / ".ontos" / "scripts"
+    scripts.mkdir(parents=True)
+    for folder in (tmp_path, scripts):
+        for name in ("ontos_config.py", "ontos_config_defaults.py"):
+            (folder / name).write_text(planted, encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, "-c", CALL_EVERY_FORMER_IMPORT_SITE],
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         timeout=30,
-        env=env,
+        # Both folders are importable, as they were for a v2 installation.
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join(
+                [str(PROJECT_ROOT), str(tmp_path), str(scripts)]
+            ),
+        },
     )
 
-
-def test_resolve_config_reads_legacy_ontos_config_from_pythonpath(tmp_path):
-    """Legacy ontos_config.py on PYTHONPATH should override defaults."""
-    (tmp_path / "ontos_config.py").write_text("LOGS_DIR = 'custom_logs'\n", encoding="utf-8")
-
-    result = _run_python(
-        "from ontos.core.paths import resolve_config; print(resolve_config('LOGS_DIR', None))",
-        extra_pythonpath=tmp_path,
-    )
-
-    assert result.returncode == 0
-    assert result.stdout.strip() == "custom_logs"
-
-
-def test_resolve_config_returns_default_without_legacy_config():
-    """Without legacy config modules, resolve_config should return provided default."""
-    result = _run_python(
-        "from ontos.core.paths import resolve_config; print(resolve_config('LOGS_DIR', 'fallback'))"
-    )
-
-    assert result.returncode == 0
-    assert result.stdout.strip() == "fallback"
-
-
-def test_resolve_config_emits_legacy_warning_once(tmp_path):
-    """Legacy deprecation warning should only be emitted once per process."""
-    (tmp_path / "ontos_config.py").write_text("LOGS_DIR = 'custom_logs'\n", encoding="utf-8")
-
-    result = _run_python(
-        "\n".join(
-            [
-                "import warnings",
-                "from ontos.core.paths import resolve_config",
-                "with warnings.catch_warnings(record=True) as captured:",
-                "    warnings.simplefilter('always', FutureWarning)",
-                "    resolve_config('LOGS_DIR', None)",
-                "    resolve_config('DOCS_DIR', 'docs')",
-                "legacy = [w for w in captured if 'Legacy ontos_config.py detected' in str(w.message)]",
-                "print(len(legacy))",
-            ]
-        ),
-        extra_pythonpath=tmp_path,
-    )
-
-    assert result.returncode == 0
-    assert result.stdout.strip() == "1"
-
-
-def test_resolve_config_broken_legacy_config_is_non_fatal(tmp_path):
-    """Broken ontos_config.py should warn and fall back to provided default."""
-    (tmp_path / "ontos_config.py").write_text(
-        "import does_not_exist_anywhere\nLOGS_DIR = 'custom_logs'\n",
-        encoding="utf-8",
-    )
-
-    result = _run_python(
-        "\n".join(
-            [
-                "import warnings",
-                "from ontos.core.paths import resolve_config",
-                "with warnings.catch_warnings(record=True) as captured:",
-                "    warnings.simplefilter('always', FutureWarning)",
-                "    value = resolve_config('LOGS_DIR', 'fallback')",
-                "import_warnings = [",
-                "    w for w in captured",
-                "    if 'Failed to load legacy ontos_config.py' in str(w.message)",
-                "]",
-                "print(value)",
-                "print(len(import_warnings))",
-            ]
-        ),
-        extra_pythonpath=tmp_path,
-    )
-
-    assert result.returncode == 0
-    lines = result.stdout.strip().splitlines()
-    assert lines[0] == "fallback"
-    assert lines[1] == "1"
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["fallback", "docs/logs"]
+    assert not (tmp_path / "executed").exists()
 
 
 def test_proposals_exports_ontos_version_constant():
