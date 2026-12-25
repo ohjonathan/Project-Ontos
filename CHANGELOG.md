@@ -34,10 +34,11 @@ with repeated file names or a broken header.
 - **MCP usage logging** only appends to a `.jsonl` file. The path is a project
   setting, so a project could make it add lines to any file you can write. If
   your `usage_log_path` has another ending, change it.
-- **The context map stays in the project** — if `Ontos_Context_Map.md` is a link
-  to a file elsewhere, `map` and `activate` stop instead of overwriting that
-  file. `ontos env --write` does the same. `ontos map --output` still writes
-  wherever you say.
+- **Ontos stays in the project** — a setting or a link in the project can no
+  longer make it write to a file elsewhere, or into `.git`. For example, `map`
+  and `activate` stop if `Ontos_Context_Map.md` is a link to such a file, and
+  `init` stops if `docs/` is a link to a folder outside the project.
+  `ontos map --output` still writes wherever you say.
 - **`ontos stub`** refuses to replace an existing file, or to use an ID that
   another document has.
 - **`ontos map` always writes the map** — one broken header or duplicate ID used
@@ -54,17 +55,23 @@ with repeated file names or a broken header.
 
 - **An interrupted `ontos rename` can no longer cost you work** — the next
   rename put back every file as it was before, even if you had edited it since.
-  It now stops and names those files. The recovery file is part of the project
-  folder, so a cloned repository could also use it to write `.git/config`; only
-  documents outside `.git` are restored now. An edit saved while a rename is
-  running is kept, and the rename undoes itself.
+  It now leaves those files alone, names them and stops. A rename that had
+  already changed every file is no longer undone. The recovery file is part of
+  the project folder, so a cloned repository could also use it to write
+  `.git/config`; only documents outside `.git` are restored now. If you edit,
+  move or delete a file while a rename is running, the rename undoes itself and
+  leaves your change alone.
+- **`ontos promote` and `ontos verify --all`** write each answer at once, and
+  no longer overwrite an edit you make while they wait for the next one.
 - **`ontos rename`** refuses a new ID that another file already has through its
   name.
 - **`ontos consolidate`** no longer replaces an archived log that has the same
-  file name. The new one gets a number.
-- **`ontos doctor`** no longer starts `python -m ontos` in the project folder,
-  which ran an `ontos.py` found there.
-- **`ontos promote`** follows `skip_patterns` when you do not name a file.
+  file name. The new one gets a number. `--dry-run` now says so if the decision
+  history cannot be extended.
+- **`ontos doctor` and `ontos maintain`** no longer start `python -m ontos` in
+  the project folder, which ran an `ontos.py` found there.
+- **`ontos promote` and `ontos schema-migrate`** follow `skip_patterns` when you
+  do not name a file or folder.
 - **`ontos export data`** and MCP `export_graph` no longer fail on a date in a
   header.
 - **`ontos scaffold` keeps existing headers** — a document with a header but no
@@ -84,6 +91,8 @@ with repeated file names or a broken header.
   refuses an ID that another document has or that is not valid, and never
   replaces a file.
 - **A failed MCP write** no longer discards uncommitted edits to the file.
+- **The MCP server** notices changes to `.ontos.toml`, and starts even if the
+  concept vocabulary is a link to a file elsewhere.
 - **Root files as dependencies (#176)** — `depends_on: [pyproject.toml]` and
   other bare names of files in the project root now resolve like their `./`
   spelling instead of being reported as broken links. If a bare name matches
@@ -97,7 +106,7 @@ with repeated file names or a broken header.
   reference to a document in such a folder is now reported as broken, so `map`,
   `doctor`, `activate` and `link-check` can start to exit 1: remove the
   reference, or change `skip_patterns`. `ontos rename` leaves those files alone.
-- **A very long `depends_on` value** is reported as a broken link. It used to
+- **A very long `depends_on` value or link** is reported as broken. It used to
   stop the command.
 - **No deprecation warning after `ontos init`** — `ontos maintain` treated the
   empty `docs/archive/` folder that `init` creates as an old layout.

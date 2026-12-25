@@ -454,8 +454,9 @@ The plan covers the defining frontmatter plus frontmatter and body references.
 Apply uses the workspace lock, safe transaction writes, and a durable recovery
 journal under `.ontos/transactions/`. It refuses unsafe or ambiguous state
 rather than applying a partial rename. If a rename is interrupted, the next one
-first restores the files. It stops if any of them has changed since, and tells
-you which.
+first undoes it, or finishes it if every file had been changed. Files that
+changed since are left alone: Ontos names them and stops, so that you can check
+which ID they use. Then run the rename again.
 
 ### Track source staleness
 

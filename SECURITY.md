@@ -43,7 +43,7 @@ Project Ontos processes local markdown files via the `ontos` Python package. Key
 ### Code in the Project
 
 - The `ontos` command does not load or run Python files from the project it reads. Versions before 5.0.3 ran `ontos_config.py`, or `.ontos/scripts/ontos_config.py`, if the project had one
-- `python -m ontos` is different: Python looks in the current folder first, so it runs an `ontos.py` or `ontos/` it finds there. Use the installed `ontos` command in a repository you do not trust
+- `python -m ontos` is different: Python looks in the current folder first, so it runs an `ontos.py` or `ontos/` it finds there. Use the installed `ontos` command in a repository you do not trust. The Git hooks from `ontos init` fall back to `python -m ontos` when `ontos` is not on your `PATH`
 - A project can contain settings, links and a journal of an interrupted rename. Ontos does not follow these to write outside the project or into `.git`. Usage logging, if the project turns it on, only appends to a `.jsonl` file
 
 ### YAML Parsing
