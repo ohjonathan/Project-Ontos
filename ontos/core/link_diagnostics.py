@@ -1016,6 +1016,7 @@ def _load_external_scope_info(
     external_paths = scan_documents(
         [external_root],
         skip_patterns=list(config.scanning.skip_patterns),
+        pattern_root=repo_root,
     )
     external_load = load_documents(external_paths, parse_frontmatter_content)
     external_ids = set(external_load.documents.keys())

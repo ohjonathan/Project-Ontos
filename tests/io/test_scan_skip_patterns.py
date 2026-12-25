@@ -168,3 +168,43 @@ class TestConfiguredFolders:
         assert scan("private") == {"draft-one.md", "keep.md", "secret.md"}
         assert scan("private/") == {"draft-one.md", "keep.md"}
         assert scan("private/**") == {"draft-one.md", "keep.md"}
+
+    @pytest.mark.parametrize(
+        "pattern",
+        ["docs/drafts/*", "docs/drafts/**", "docs/drafts/", "docs/*/*", "./docs/*/"],
+    )
+    def test_a_pattern_may_name_the_scanned_folder(self, tmp_path, pattern):
+        _touch(tmp_path, "docs/keep.md")
+        _touch(tmp_path, "docs/drafts/d.md")
+        _touch(tmp_path, "docs/drafts/deep/e.md")
+
+        def scan(folder):
+            found = scan_documents(
+                [tmp_path / folder], [pattern], workspace_root=tmp_path
+            )
+            return {p.name for p in found}
+
+        assert scan("docs") == {"keep.md"}
+        assert scan("docs/drafts") == set()
+
+    @pytest.mark.parametrize("folder", ["docs", "../project/docs", "through_a_link"])
+    def test_patterns_start_from_the_project_when_a_folder_is_named(
+        self, tmp_path, folder
+    ):
+        project = tmp_path / "project"
+        _touch(project, "docs/keep.md")
+        _touch(project, "docs/drafts/d.md")
+        _touch(project, "docs/drafts/deep/e.md")
+        link = tmp_path / "through_a_link"
+        link.symlink_to(project, target_is_directory=True)
+        directory = link / "docs" if folder == "through_a_link" else Path(folder)
+
+        found = collect_scoped_documents(
+            project,
+            default_config(),
+            ScanScope.DOCS,
+            base_skip_patterns=["docs/drafts/*"],
+            explicit_dirs=[directory],
+        )
+
+        assert {p.name for p in found} == {"keep.md"}

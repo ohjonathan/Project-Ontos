@@ -713,7 +713,11 @@ def _load_external_ids(repo_root: Path, config) -> set[str]:
     external_root = repo_root / ".ontos-internal"
     if not external_root.exists():
         return set()
-    paths = scan_documents([external_root], skip_patterns=list(config.scanning.skip_patterns))
+    paths = scan_documents(
+        [external_root],
+        skip_patterns=list(config.scanning.skip_patterns),
+        pattern_root=repo_root,
+    )
     result = load_documents(paths, parse_frontmatter_content)
     return set(result.documents.keys())
 

@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 
 from ontos.core.types import DocumentType, DocumentStatus, DocumentData
 from ontos.core.cache import DocumentCache
+from ontos.core.config import ScanningConfig
 
 
 @dataclass
@@ -126,6 +127,7 @@ def scan_documents(
     skip_patterns: List[str] = None,
     *,
     workspace_root: Optional[Path] = None,
+    pattern_root: Optional[Path] = None,
     exclude_transient: bool = False,
 ) -> List[Path]:
     """Recursively find markdown files.
@@ -133,6 +135,9 @@ def scan_documents(
     Args:
         dirs: Directories to scan
         skip_patterns: Glob patterns to skip
+        workspace_root: Leave out files that are really outside this folder
+        pattern_root: The project folder that the patterns start from, if it is
+            not workspace_root
 
     Returns:
         List of markdown file paths
@@ -145,10 +150,10 @@ def scan_documents(
         if not dir_path.exists():
             continue
         for md_file in dir_path.rglob("*.md"):
-            if exclude_transient and _is_transient_markdown_candidate(md_file):
+            if exclude_transient and is_transient_markdown(md_file):
                 continue
             if not matches_skip_pattern(
-                md_file, skip_patterns, workspace_root, dir_path
+                md_file, skip_patterns, pattern_root or workspace_root, dir_path
             ):
                 resolved = md_file.resolve()
                 if workspace_resolved is not None and not resolved.is_relative_to(workspace_resolved):
@@ -169,10 +174,13 @@ def matches_skip_pattern(
     root_width = 0
     if path.is_relative_to(scan_root):
         root_width = len(rel_parts) - len(path.relative_to(scan_root).parts)
+    defaults = ScanningConfig().skip_patterns
     return any(
         # The full path too, for absolute patterns and ones like */private/*.
         fnmatch(str(path), pattern)
-        or _matches_segment_run(rel_parts, pattern, max(root_width, 0))
+        or _matches_segment_run(
+            rel_parts, pattern, max(root_width, 0) if pattern in defaults else 0
+        )
         for pattern in skip_patterns
     )
 
@@ -193,6 +201,10 @@ def _relative_segments(
             continue
         try:
             return md_file.relative_to(base).parts
+        except ValueError:
+            pass
+        try:  # one of the two may have been given through a link
+            return md_file.resolve().relative_to(base.resolve()).parts
         except ValueError:
             continue
     return (md_file.name,)
@@ -215,32 +227,28 @@ def _matches_segment_run(
     ``archive/*`` excludes the whole subtree under any ``archive/``
     directory, while ``reviews/*.md`` only excludes entries whose own name
     matches ``*.md`` directly inside a ``reviews/`` directory — it does NOT
-    become recursive. A trailing ``/**`` explicitly matches everything at
-    any depth below the preceding segments.
+    become recursive. ``drafts/`` and ``drafts/**`` mean the same as
+    ``drafts/*``: everything below that folder.
 
     A pattern without a slash, such as ``draft*``, is about file names, so it
-    never matches a folder. ``drafts/`` means everything below that folder.
+    never matches a folder.
 
-    The first ``root_width`` segments are the configured scan folder itself.
-    A match inside them is ignored, and so is one that only adds ``*`` below
-    them: a project that keeps its documents in ``archive`` wants them read.
+    ``root_width`` is given for the patterns that every project starts with. The
+    first ``root_width`` segments are the configured scan folder itself. A match
+    inside them is ignored, and so is one that only adds ``*`` below them: a
+    project that keeps its documents in ``archive`` wants them read.
     """
     written = pattern.replace("\\", "/")
     pattern_parts = [part for part in written.split("/") if part not in ("", ".")]
     if not pattern_parts:
         return False
-    subtree = pattern_parts[-1] == "**"
-    if subtree:
-        pattern_parts = pattern_parts[:-1]
-        if not pattern_parts:
-            return True
+    if pattern_parts[-1] == "**":
+        pattern_parts[-1] = "*"
     elif written.endswith("/"):
-        subtree = True
-    elif len(pattern_parts) == 1:
+        pattern_parts.append("*")
+    if len(pattern_parts) == 1:
         return fnmatch(rel_parts[-1], pattern_parts[0])
     width = len(pattern_parts)
-    if width == 0 or width > len(rel_parts):
-        return False
     for start in range(max(root_width - width + 1, 0), len(rel_parts) - width + 1):
         below_root = pattern_parts[max(root_width - start, 0):]
         if start < root_width and all(part == "*" for part in below_root):
@@ -250,17 +258,12 @@ def _matches_segment_run(
             fnmatch(segment, pattern_segment)
             for segment, pattern_segment in zip(window, pattern_parts)
         ):
-            if subtree:
-                # `dir/**` means strictly BELOW dir: the matched run must
-                # leave at least one segment (the file) after it.
-                if start + width < len(rel_parts):
-                    return True
-                continue
             return True
     return False
 
 
-def _is_transient_markdown_candidate(path: Path) -> bool:
+def is_transient_markdown(path: Path) -> bool:
+    """Whether a scan leaves out this file as an editor's temporary file."""
     name = path.name
     return name.startswith(".") or name.startswith("#") or name.endswith("~")
 

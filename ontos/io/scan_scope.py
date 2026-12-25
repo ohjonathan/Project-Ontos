@@ -114,6 +114,7 @@ def collect_scoped_documents(
         plan.roots,
         skip_patterns=plan.skip_patterns,
         workspace_root=workspace_root,
+        pattern_root=repo_root,
         exclude_transient=True,
     )
     generated_map = (repo_root / config.paths.context_map).resolve(strict=False)
