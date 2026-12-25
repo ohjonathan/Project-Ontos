@@ -18,15 +18,11 @@ Cross-cutting behavior (addendum v1.2):
 * **A2 slugifier binding.** Workspace identity slugs use
   ``ontos.mcp.scanner.slugify``; titles that become filename components
   use ``ontos.commands.log._slugify``. No third slugifier is introduced.
-* **A3 post-commit-failure rollback-then-rebuild (SF-B7).** If
-  ``ctx.commit()`` raises, the target path is first rolled back via
-  ``ontos.core.git.rollback_path`` (which does ``git checkout --`` for
-  tracked paths and unlinks untracked partial writes), *then* the
-  portfolio index is rebuilt so the DB re-converges with the reverted
-  filesystem. Previously this path did rebuild-only, which left the DB
-  pointing at file content that had been partially clobbered. Rollback
-  and rebuild failures are both recorded via ``ctx.error(...)`` but
-  never mask the original commit exception.
+* **A failed commit changes nothing.** ``SessionContext.commit`` puts every
+  file back as it was, uncommitted edits included, before it raises. These
+  tools must never restore a file from git: that would discard those edits.
+  The portfolio index is then rebuilt, best effort, and the original
+  exception is re-raised.
 * **read_only enforcement.** Every write tool checks the server-level
   ``read_only`` flag and returns a structured
   ``WriteToolErrorEnvelope`` when mutations are disallowed. This closes
@@ -48,16 +44,21 @@ from mcp.types import CallToolResult, TextContent
 
 from ontos.commands.log import _slugify as slugify_title
 from ontos.core.context import SessionContext
-from ontos.core.curation import create_scaffold
+from ontos.core.curation import create_scaffold, detect_curation_level
 from ontos.core.errors import OntosInternalError, OntosUserError
-from ontos.core.git import rollback_path
-from ontos.core.frontmatter_edit import patch_frontmatter_fields, read_utf8_for_mutation
+from ontos.core.frontmatter_edit import (
+    add_header_fields,
+    patch_frontmatter_fields,
+    read_header,
+    read_utf8_for_mutation,
+)
 from ontos.core.locking import (
     WorkspaceBinding,
     capture_workspace_binding,
     verify_workspace_binding,
 )
 from ontos.core.schema import serialize_frontmatter
+from ontos.io.files import matches_skip_pattern
 from ontos.io.yaml import parse_frontmatter_content
 from ontos.mcp._validation import resolve_workspace_slug, validate_workspace_id
 from ontos.mcp.cache import SnapshotCache
@@ -203,39 +204,17 @@ def _rebuild_safely(
         traceback.print_exc(file=sys.stderr)
 
 
-def _commit_with_a3_rollback_and_rebuild(
+def _commit_and_rebuild(
     ctx: SessionContext,
     portfolio_index: Any,
     slug: str,
     workspace_root: Path,
-    target_path: Path,
-) -> List[Path]:
-    """Commit, or rollback-then-rebuild on failure (addendum v1.2 §A3, SF-B7).
-
-    On ``ctx.commit()`` exception:
-      1. Roll back the ``target_path`` — ``git checkout --`` for tracked
-         paths, ``unlink`` for untracked partial writes. Scoped rollback
-         avoids clobbering unrelated dirty state in the worktree.
-      2. Call ``rebuild_workspace(slug, root)`` so the portfolio DB
-         re-converges with the reverted filesystem.
-      3. Re-raise the original commit exception.
-
-    Rollback and rebuild failures are both recorded via ``ctx.error(...)``
-    but never mask the original exception.
-
-    Mirrors the pattern at ``rename_tool.py::_commit_with_a3_rollback_and_rebuild``
-    but uses scoped rollback because single-file write tools do NOT require
-    a clean-worktree precondition, so whole-workspace ``git checkout -- .``
-    would be destructive to unrelated uncommitted state.
-    """
+) -> None:
+    """Commit, then rebuild the portfolio index whether or not that worked."""
     try:
-        return ctx.commit()
-    except Exception:
-        reason = rollback_path(workspace_root, target_path)
-        if reason is not None:
-            ctx.error(f"Post-commit rollback failed: {reason}")
+        ctx.commit()
+    finally:
         _rebuild_safely(portfolio_index, slug, workspace_root)
-        raise
 
 
 # ---------------------------------------------------------------------------
@@ -454,11 +433,30 @@ def _scaffold_document_impl(
             code="E_FILE_EXISTS",
         )
 
-    # Assemble scaffold frontmatter. ``create_scaffold`` handles ID/type
-    # inference from path + body content.
-    frontmatter = create_scaffold(resolved, content=content)
-    body = content if content else f"# {frontmatter['id']}\n\nTODO: expand this scaffold.\n"
-    document = f"---\n{serialize_frontmatter(frontmatter)}\n---\n\n{body}"
+    if matches_skip_pattern(
+        resolved,
+        cache.config.scanning.skip_patterns,
+        plan.workspace_root,
+        plan.workspace_root,
+    ):
+        raise OntosUserError(
+            f"{path} matches a skip pattern in .ontos.toml, so Ontos would "
+            "never read it. Choose another path.",
+            code="E_INVALID_PATH",
+        )
+
+    # ``create_scaffold`` infers the ID and type from the path and content.
+    # A header already in ``content`` keeps its own values.
+    fields = create_scaffold(resolved, content=content)
+    body = content if content else f"# {fields['id']}\n\nTODO: expand this scaffold.\n"
+    try:
+        document = add_header_fields(body, fields)
+        header = read_header(document)
+    except ValueError as exc:
+        raise OntosUserError(
+            f"The header in content is not valid: {exc}",
+            code="E_INVALID_CONTENT",
+        ) from exc
     if not document.endswith("\n"):
         document += "\n"
 
@@ -470,18 +468,15 @@ def _scaffold_document_impl(
         external_lock_guard=plan.lock_guard,
     )
     ctx.buffer_write(resolved, document)
-    _commit_with_a3_rollback_and_rebuild(
-        ctx, portfolio_index, plan.slug, plan.workspace_root, resolved
-    )
-    _rebuild_safely(portfolio_index, plan.slug, plan.workspace_root)
+    _commit_and_rebuild(ctx, portfolio_index, plan.slug, plan.workspace_root)
 
     return {
         "success": True,
         "path": resolved.relative_to(plan.workspace_root).as_posix(),
-        "id": str(frontmatter["id"]),
-        "type": str(frontmatter["type"]),
-        "status": str(frontmatter["status"]),
-        "curation_level": f"L{int(frontmatter['curation_level'])}",
+        "id": str(header["id"]),
+        "type": str(header["type"]),
+        "status": str(header["status"]),
+        "curation_level": f"L{int(detect_curation_level(dict(header)))}",
     }
 
 
@@ -553,10 +548,7 @@ def _log_session_impl(
         external_lock_guard=plan.lock_guard,
     )
     ctx.buffer_write(target, document)
-    _commit_with_a3_rollback_and_rebuild(
-        ctx, portfolio_index, plan.slug, plan.workspace_root, target
-    )
-    _rebuild_safely(portfolio_index, plan.slug, plan.workspace_root)
+    _commit_and_rebuild(ctx, portfolio_index, plan.slug, plan.workspace_root)
 
     return {
         "success": True,
@@ -676,10 +668,7 @@ def _promote_document_impl(
         external_lock_guard=plan.lock_guard,
     )
     ctx.buffer_write(target, document)
-    _commit_with_a3_rollback_and_rebuild(
-        ctx, portfolio_index, plan.slug, plan.workspace_root, target
-    )
-    _rebuild_safely(portfolio_index, plan.slug, plan.workspace_root)
+    _commit_and_rebuild(ctx, portfolio_index, plan.slug, plan.workspace_root)
 
     return {
         "success": True,

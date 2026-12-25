@@ -8,8 +8,8 @@ Covers:
 * read_only refusal (m-2 consumer).
 * workspace_id validation (m-14 consumer via shared helper).
 * Contention inside workspace_lock — a second writer process times out.
-* A3 post-commit-failure rebuild path (commit raises → rebuild_workspace
-  re-invoked, original exception not masked).
+* A failed commit: files stay as they were, uncommitted edits included, the
+  index is rebuilt and the original exception is not masked.
 
 References: addendum v1.2 §A1/§A2/§A3, C.0 findings Q1+Q3, verdict m-2/m-7/m-14/m-15.
 """
@@ -140,6 +140,35 @@ def test_scaffold_document_creates_file_with_scaffold_frontmatter(tmp_path):
     assert text.startswith("---\n")
     assert "status: scaffold" in text
     assert "curation_level: 0" in text
+
+
+def test_scaffold_document_keeps_the_header_in_content(tmp_path):
+    root = create_workspace(tmp_path)
+    result = _call(
+        build_server(root),
+        "scaffold_document",
+        {
+            "path": "docs/imported.md",
+            "content": "---\ntitle: Imported\nstatus: active\n---\n\n# Imported\n",
+        },
+    )
+
+    text = (root / "docs" / "imported.md").read_text(encoding="utf-8")
+    assert text.startswith("---\ntitle: Imported\nstatus: active\nid: imported\n")
+    assert text.endswith("\n---\n\n# Imported\n")
+    assert text.count("---\n") == 2
+    assert result.structuredContent["status"] == "active"
+
+
+def test_scaffold_document_rejects_a_path_ontos_would_skip(tmp_path):
+    root = create_workspace(tmp_path)
+    result = _call(
+        build_server(root), "scaffold_document", {"path": "docs/archive/old.md"}
+    )
+
+    assert result.isError is True
+    assert result.structuredContent["error"]["error_code"] == "E_INVALID_PATH"
+    assert not (root / "docs" / "archive" / "old.md").exists()
 
 
 def test_scaffold_document_rejects_existing_path(tmp_path):
@@ -724,90 +753,27 @@ def test_a3_rebuild_failure_does_not_mask_original_exception(monkeypatch, tmp_pa
     assert len(portfolio.rebuild_calls) == 1
 
 
-def test_a3_single_file_rollback_then_rebuild_reverts_partial_write(monkeypatch, tmp_path):
-    """SF-B7: single-file write tools roll back the partial write BEFORE
-    rebuilding the portfolio index (addendum A3).
-
-    Synthetic failure scenario: ``SessionContext.commit`` is monkeypatched
-    to write a partial payload to the target path and then raise. Pre-SF-B7
-    code left that partial file on disk and called rebuild — the DB then
-    pointed at content the commit never successfully applied. Post-SF-B7,
-    ``rollback_path`` unlinks the untracked partial write (the target is
-    new, not in HEAD), and THEN rebuild runs against a reverted filesystem.
-
-    Assertions:
-      * The partial write is gone from disk.
-      * ``rebuild_workspace`` was invoked exactly once (the recovery path).
-      * The original commit exception propagates — rollback/rebuild
-        failures must not mask it.
-
-    Regression signal: remove the ``rollback_path`` call from
-    ``writes._commit_with_a3_rollback_and_rebuild`` and the
-    ``target.exists()`` assertion below flips — the file survives because
-    rebuild-only doesn't touch the filesystem.
-    """
-    import subprocess
-
-    from ontos.core.context import SessionContext
-    from ontos.mcp import writes as write_impl
-
-    root = create_workspace(tmp_path)
-    # rollback_path uses git; give it a real repo so ``git checkout --`` has
-    # somewhere to report "did not match any file" for our new target path.
-    _git_init_clean(root)
-    cache = build_cache(root)
-    portfolio = RecordingPortfolioIndex()
-    target = root / "docs" / "partial_commit.md"
-
-    def partially_writing_commit(self):
-        target.write_text("partially applied\n", encoding="utf-8")
-        raise IOError("induced commit failure after partial write")
-
-    monkeypatch.setattr(SessionContext, "commit", partially_writing_commit)
-
-    result = write_impl.scaffold_document(
-        cache,
-        portfolio_index=portfolio,
-        read_only=False,
-        path="docs/partial_commit.md",
-        content="",
-    )
-
-    assert result.isError is True
-    assert "induced commit failure after partial write" in result.content[0].text
-    # Rollback deleted the untracked partial write.
-    assert not target.exists(), (
-        "SF-B7: rollback must unlink untracked partial writes before rebuild"
-    )
-    # Rebuild ran exactly once — the A3 recovery invocation.
-    assert len(portfolio.rebuild_calls) == 1
-
-
-def test_a3_single_file_rollback_reverts_tracked_path_to_head(monkeypatch, tmp_path):
-    """SF-B7 complement: ``promote_document`` mutates an EXISTING file.
-    Commit failure must leave the file at its HEAD content, not the partial
-    mutation. Covers the tracked-path branch of ``rollback_path``.
-    """
+def test_failed_commit_keeps_uncommitted_edits(monkeypatch, tmp_path):
+    """A write that fails part-way leaves the file as it was, not as git has it."""
     from ontos.core.context import SessionContext
     from ontos.mcp import writes as write_impl
 
     root = create_workspace(tmp_path)
     _git_init_clean(root)
-
-    # kernel.md is seeded by create_workspace + committed by _git_init_clean.
     kernel = root / "docs" / "kernel.md"
-    head_content = kernel.read_text(encoding="utf-8")
-    assert "id: kernel_doc" in head_content
-
+    edited = kernel.read_bytes() + b"\nNot committed yet.\n"
+    kernel.write_bytes(edited)
     cache = build_cache(root)
     portfolio = RecordingPortfolioIndex()
 
-    def partially_writing_commit(self):
-        # Simulate commit writing a corrupted version before raising.
-        kernel.write_text("CORRUPTED PARTIAL WRITE\n", encoding="utf-8")
-        raise IOError("induced commit failure after partial mutation")
+    replaced = []
 
-    monkeypatch.setattr(SessionContext, "commit", partially_writing_commit)
+    def failing_sync(self, anchor):
+        # Runs right after the new content has replaced the file on disk.
+        replaced.append(kernel.read_bytes() != edited)
+        raise IOError("disk full")
+
+    monkeypatch.setattr(SessionContext, "_fsync_anchor", failing_sync)
 
     result = write_impl.promote_document(
         cache,
@@ -818,11 +784,32 @@ def test_a3_single_file_rollback_reverts_tracked_path_to_head(monkeypatch, tmp_p
     )
 
     assert result.isError is True
-    # Rollback restored HEAD content for the tracked file.
-    assert kernel.read_text(encoding="utf-8") == head_content, (
-        "SF-B7: rollback must ``git checkout --`` tracked paths to HEAD"
-    )
+    assert "disk full" in result.content[0].text
+    assert replaced[0] is True  # the failure really came after the write
+    assert kernel.read_bytes() == edited
     assert len(portfolio.rebuild_calls) == 1
+
+
+def test_failed_commit_removes_the_new_file(monkeypatch, tmp_path):
+    from ontos.core.context import SessionContext
+    from ontos.mcp import writes as write_impl
+
+    root = create_workspace(tmp_path)
+    cache = build_cache(root)
+    before = {path for path in root.rglob("*") if path.name != ".ontos.lock"}
+
+    def failing_sync(self, anchor):
+        raise IOError("disk full")
+
+    monkeypatch.setattr(SessionContext, "_fsync_anchor", failing_sync)
+
+    result = write_impl.scaffold_document(
+        cache, read_only=False, path="docs/new_doc.md", content=""
+    )
+
+    assert result.isError is True
+    after = {path for path in root.rglob("*") if path.name != ".ontos.lock"}
+    assert after == before
 
 
 def test_rebuild_is_called_in_happy_path(tmp_path):
