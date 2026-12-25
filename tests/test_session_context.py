@@ -866,9 +866,16 @@ class TestSessionContext:
         rest = "old" if fails else "new"
         assert [doc.read_text(encoding="utf-8") for doc in docs] == ["new", rest, rest]
 
+    @pytest.fixture
+    def ctrl_c(self):
+        """Let Ctrl-C work, also if the tests were started in the background."""
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        yield
+        signal.signal(signal.SIGINT, previous)
+
     @pytest.mark.parametrize("times", [1, 2])
     def test_interruption_right_after_a_write_is_undone(
-        self, tmp_path, monkeypatch, times
+        self, tmp_path, monkeypatch, ctrl_c, times
     ):
         ctx, docs = self._three_writes(tmp_path)
         real_replace = os.replace
