@@ -70,8 +70,8 @@ with repeated file names or a broken header.
   `.git/config`; only documents outside `.git` are restored now. If you edit,
   move or delete a file while a rename is running, the rename undoes itself and
   leaves your change alone. If a rename by an earlier version was interrupted,
-  Ontos cannot tell what you edited since. It brings back files that are
-  missing, changes no others, and tells you what to check.
+  Ontos cannot tell what you edited since. It changes nothing, names files that
+  are missing, and tells you what to check.
 - **`ontos promote` and `ontos verify --all`** write each answer at once, and
   no longer overwrite an edit you make while they wait for the next one. If you
   edit the header of the document that is being promoted, `promote` leaves it as

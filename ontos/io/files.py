@@ -241,9 +241,9 @@ def _matches_segment_run(
 
     ``root_width`` is given for the patterns that every project starts with, and
     for a folder that the user named. The first ``root_width`` segments are the
-    scan folder itself. A match
-    inside them is ignored, and so is one that only adds ``*`` below them: a
-    project that keeps its documents in ``archive`` wants them read.
+    scan folder itself. A match that covers all of it is ignored: a project that
+    keeps its documents in ``archive`` wants them read. ``docs/*/*`` still leaves
+    out the subfolders of ``docs``.
     """
     written = pattern.replace("\\", "/")
     pattern_parts = [part for part in written.split("/") if part not in ("", ".")]
@@ -258,7 +258,7 @@ def _matches_segment_run(
     width = len(pattern_parts)
     for start in range(max(root_width - width + 1, 0), len(rel_parts) - width + 1):
         below_root = pattern_parts[max(root_width - start, 0):]
-        if start < root_width and all(part == "*" for part in below_root):
+        if start < root_width and below_root == ["*"]:
             continue
         window = rel_parts[start:start + width]
         if all(

@@ -436,8 +436,8 @@ ontos retrofit --obsidian --apply
 
 `scaffold` adds only the fields a header is missing; existing fields, comments
 and text stay as they are. A new ID is never one that another document has. It
-follows `[scanning].skip_patterns`, except for a folder that you name, and leaves
-out README and template files unless you name them. `stub` refuses to replace a file, or to use an ID that
+follows `[scanning].skip_patterns`, and leaves out README and template files
+unless you name them. `stub` refuses to replace a file, or to use an ID that
 another document has.
 
 Scaffold and retrofit are dry-run-first. Retrofit performs surgical updates to

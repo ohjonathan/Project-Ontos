@@ -269,12 +269,6 @@ def _restore(
     not_replaced: Set[Path] = set()
     if staging_token is not None:
         not_replaced = _put_back_moved_files(paths, staging_token)
-    for entry in entries:
-        # The undo of older versions could delete files. Their text is only here.
-        if entry.new_sha256 is None and not os.path.lexists(entry.path):
-            entry.path.parent.mkdir(parents=True, exist_ok=True)
-            temp = _write_temp(entry.path, entry.content, entry.mode)
-            os.replace(temp, entry.path)
     states = [entry.state() for entry in entries]
     if any(
         entry.new_sha256 is None and state is not _FileState.ORIGINAL
@@ -284,13 +278,24 @@ def _restore(
             path for path, state in zip(paths, states)
             if state is not _FileState.ORIGINAL
         ]
+        name = JOURNAL_RELATIVE_PATH.as_posix()
+        # The undo of older versions could delete files, but the user may also
+        # have moved or deleted them.
+        missing = [path for path in unclear if not os.path.lexists(path)]
         raise OntosUserError(
             "A rename by an older version of Ontos was interrupted. Ontos cannot "
             "tell whether these files were edited since, so it left them alone: "
-            f"{_name_some(unclear, root)}. If some documents still use the old ID, "
-            "change the renamed document's own ID back to it. Then delete "
-            f"{JOURNAL_RELATIVE_PATH.as_posix()} and the hidden .tmp and .bak files "
-            "next to your documents, and run the rename again.",
+            f"{_name_some(unclear, root)}. "
+            + (
+                f"Missing now: {_name_some(missing, root)}. If you did not move or "
+                "delete them yourself, take them back from Git first. Their earlier "
+                f"text is also in {name}, encoded as base64. "
+                if missing
+                else ""
+            )
+            + "If some documents still use the old ID, change the renamed document's "
+            f"own ID back to it. Then delete {name} and the hidden .tmp and .bak "
+            "files next to your documents, and run the rename again.",
             code="E_RENAME_INTERRUPTED",
         )
     undo = always_undo or bool(not_replaced) or _FileState.ORIGINAL in states

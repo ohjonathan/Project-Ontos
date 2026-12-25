@@ -211,13 +211,8 @@ class TestConfiguredFolders:
 
     @pytest.mark.parametrize("pattern", ["docs/drafts/*", "drafts/*", "drafts/"])
     def test_a_folder_that_the_user_names_is_read(self, tmp_path, pattern):
-        from ontos.commands.scaffold import find_untagged_files
-
         _touch(tmp_path, "docs/drafts/d.md")
         _touch(tmp_path, "docs/drafts/old/e.md")
-        (tmp_path / ".ontos.toml").write_text(
-            f"[scanning]\nskip_patterns = ['{pattern}', 'old/*']\n", encoding="utf-8"
-        )
 
         found = collect_scoped_documents(
             tmp_path,
@@ -226,7 +221,28 @@ class TestConfiguredFolders:
             base_skip_patterns=[pattern, "old/*"],
             explicit_dirs=[tmp_path / "docs" / "drafts"],
         )
-        untagged = find_untagged_files([tmp_path / "docs" / "drafts"], root=tmp_path)
 
         assert [p.name for p in found] == ["d.md"]
-        assert [p.name for p in untagged] == ["d.md"]
+
+    @pytest.mark.parametrize("pattern", ["docs/*/*", "docs/*/", "docs/*/**"])
+    def test_a_named_folder_keeps_patterns_about_its_subfolders(self, tmp_path, pattern):
+        _touch(tmp_path, "docs/guide.md")
+        _touch(tmp_path, "docs/meetings/notes.md")
+
+        found = collect_scoped_documents(
+            tmp_path,
+            default_config(),
+            ScanScope.DOCS,
+            base_skip_patterns=[pattern],
+            explicit_dirs=[tmp_path / "docs"],
+        )
+
+        assert [p.name for p in found] == ["guide.md"]
+
+    def test_scaffold_leaves_ignored_files_alone_in_a_named_folder(self, tmp_path):
+        from ontos.commands.scaffold import find_untagged_files
+
+        _touch(tmp_path, "docs/a.md")
+        (tmp_path / ".ontosignore").write_text("docs/\n", encoding="utf-8")
+
+        assert find_untagged_files([tmp_path / "docs"], root=tmp_path) == []

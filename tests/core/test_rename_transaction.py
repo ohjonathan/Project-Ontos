@@ -139,9 +139,14 @@ def test_older_journal_does_not_say_whether_a_file_was_edited(
     assert doc.read_bytes() == b"after\n"
     assert transaction.journal.exists()
 
-    doc.unlink()  # the undo of those versions could delete files
-    recover_rename_transaction(tmp_path)
-    assert doc.read_bytes() == b"before\n"
+    doc.unlink()  # by the undo of those versions, or by the user
+    with pytest.raises(OntosUserError, match="Missing now: docs/doc.md.*rename.json"):
+        recover_rename_transaction(tmp_path)
+    assert not doc.exists()
+    assert transaction.journal.exists()
+
+    doc.write_bytes(b"before\n")
+    assert recover_rename_transaction(tmp_path) == []
     assert not transaction.journal.exists()
 
 

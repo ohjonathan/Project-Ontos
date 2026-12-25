@@ -24,11 +24,13 @@ from ontos.core.paths import is_inside
 
 _BLOCK_START_RE = re.compile(r"(?m)^<!-- ontos:start\b[^\r\n]*-->(?=[ \t]*\r?$)")
 _BLOCK_END_RE = re.compile(rf"(?m)^{re.escape(BLOCK_END)}(?=[ \t]*\r?$)")
-# A fenced code block that is closed. Markers inside it are an example.
+# A fenced code block that is closed. Markers inside it are an example. One that
+# starts in a list item has only indented or blank lines.
 _FENCE_RE = re.compile(
     r"(?ms)^(?: {0,3}|(?P<item>[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)+))"
     r"(?P<fence>`{3,}(?!`)|~{3,}(?!~))[^`\r\n]*\r?\n"
-    r"(?:.*?\n)??(?(item)[ \t]*| {0,3})(?P=fence)[`~]*[ \t]*\r?$"
+    r"(?(item)(?:(?:[ \t]+[^\r\n]*)?\r?\n)*?[ \t]*|(?:.*?\n)?? {0,3})"
+    r"(?P=fence)[`~]*[ \t]*\r?$"
 )
 # Ontos writes this inside its start marker. It tells the block apart from a
 # pair of markers that the user wrote as an example.

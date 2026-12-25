@@ -332,6 +332,17 @@ def test_a_code_fence_in_a_list_does_not_hide_the_block(tmp_path, item):
     assert _read(path) == text
 
 
+@pytest.mark.parametrize("items", ["- ```\n- ~~~", "1. ```bash\n   npm test"])
+def test_an_open_code_fence_ends_with_its_list_item(tmp_path, items):
+    block = INSTRUCTION_BLOCK.splitlines()
+    outdated = "\n".join([block[0], "old", block[-1]])
+    rest = "\n\n```\nmore\n```\n"
+    path = _write(tmp_path / "AGENTS.md", f"{items}\n\n{outdated}{rest}")
+
+    assert _update(path)[0] == 0
+    assert _read(path) == f"{items}\n\n{INSTRUCTION_BLOCK}{rest}"
+
+
 def test_a_small_heading_the_user_added_survives_conversion(tmp_path):
     section = "#### Deploys\n\nAsk before deploying.\n\n| A |\n|---|\n| 1 |"
     text = GENERATED_AGENTS.replace("## Core Invariants", f"{section}\n\n## Core Invariants")
