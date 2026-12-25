@@ -775,7 +775,6 @@ def check_agents_staleness(repo_root: Optional[Path] = None) -> CheckResult:
             name="agents_staleness",
             status="success",
             message="AGENTS.md is user-managed; Ontos will not regenerate it",
-            details="Run 'ontos agents --force' to adopt it as Ontos-managed",
         )
 
     if ownership == OWNERSHIP_MANAGED_BLOCK:
@@ -786,7 +785,6 @@ def check_agents_staleness(repo_root: Optional[Path] = None) -> CheckResult:
                 "AGENTS.md embeds a USER CUSTOM block but has no Ontos "
                 "generation header; not auto-synced"
             ),
-            details="Run 'ontos agents --force' to adopt it as Ontos-managed",
         )
 
     try:

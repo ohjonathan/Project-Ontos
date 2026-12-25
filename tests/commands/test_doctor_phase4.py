@@ -376,7 +376,7 @@ class TestCheckAgentsStaleness:
 
         assert result.status == "success"
         assert "user-managed" in result.message.lower()
-        assert "ontos agents --force" in (result.details or "")
+        assert "--force" not in (result.details or "")
 
 
 class TestCheckAntigravityMCP:

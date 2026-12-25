@@ -320,14 +320,14 @@ def test_agents_staleness_skips_user_managed_file(tmp_path, monkeypatch):
 
     should_run, reason = _condition_agents_stale(ctx)
     assert should_run is False
-    assert "not ontos-managed" in reason.lower()
+    assert "left unchanged" in reason
     assert "user_managed" in reason
 
     # Defense in depth: even if the task itself is forced to run, it must
     # not overwrite the file.
     result = _task_sync_agents(ctx)
     assert result.status == "success"
-    assert "not Ontos-managed" in result.message
+    assert "left unchanged" in result.message
     assert agents_path.read_text(encoding="utf-8") == hand_authored
     assert not (tmp_path / "AGENTS.md.bak").exists()
 
