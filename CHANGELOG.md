@@ -24,9 +24,10 @@ with repeated file names or a broken header.
 - **`ontos init --force`** still resets `.ontos.toml` and replaces other tools'
   Git hooks, but now saves the previous files as `.bak`. A hook that is a link
   is replaced by a file; the script it points to is not changed.
-- **`ontos init` respects `core.hooksPath`** — if Git takes its hooks from a
-  folder of your own, `init` installs none, tells you what to call from yours,
-  and exits 3. It used to write hooks that Git never ran.
+- **`ontos init` leaves your own hooks folder alone** — if Git takes its hooks
+  from another folder, through `core.hooksPath` or because `.git/hooks` is a
+  link, `init` installs none, tells you what to call from yours, and exits 3. It
+  used to write hooks that Git never ran, or change the folder behind the link.
 - **`ontos maintain` asks before it edits** — it lists the documents, logs and
   instruction files it would change, and changes them only with `--apply`.
   Scripts that relied on plain `ontos maintain` to make changes need `--apply`.
@@ -59,7 +60,8 @@ with repeated file names or a broken header.
 ### Fixed
 
 - **Ctrl-C no longer deletes documents** — if you pressed it just as a command
-  finished changing several files, some of them could be lost.
+  finished changing several files, some of them could be lost. A second Ctrl-C
+  no longer stops the undo halfway.
 - **An interrupted `ontos rename` can no longer cost you work** — the next
   rename put back every file as it was before, even if you had edited it since.
   It now leaves those files alone, names them and stops. A rename that had
@@ -68,8 +70,8 @@ with repeated file names or a broken header.
   `.git/config`; only documents outside `.git` are restored now. If you edit,
   move or delete a file while a rename is running, the rename undoes itself and
   leaves your change alone. If a rename by an earlier version was interrupted,
-  Ontos cannot tell what you edited since, so it changes nothing and asks you to
-  check the files.
+  Ontos cannot tell what you edited since. It brings back files that are
+  missing, changes no others, and tells you what to check.
 - **`ontos promote` and `ontos verify --all`** write each answer at once, and
   no longer overwrite an edit you make while they wait for the next one. If you
   edit the header of the document that is being promoted, `promote` leaves it as

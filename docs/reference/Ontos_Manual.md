@@ -436,8 +436,8 @@ ontos retrofit --obsidian --apply
 
 `scaffold` adds only the fields a header is missing; existing fields, comments
 and text stay as they are. A new ID is never one that another document has. It
-follows `[scanning].skip_patterns`, and leaves out README and template files
-unless you name them. `stub` refuses to replace a file, or to use an ID that
+follows `[scanning].skip_patterns`, except for a folder that you name, and leaves
+out README and template files unless you name them. `stub` refuses to replace a file, or to use an ID that
 another document has.
 
 Scaffold and retrofit are dry-run-first. Retrofit performs surgical updates to
@@ -752,8 +752,8 @@ is logged. Read-only mode does not write usage logs.
 ## 8. Git hooks
 
 `ontos init` can install executable shims in the repository's `.git/hooks`
-folder. If `core.hooksPath` points Git to another folder, it installs none and
-exits 3: call `ontos hook pre-commit` and `ontos hook pre-push` from your own
+folder. If Git takes its hooks from another folder, through `core.hooksPath` or
+because `.git/hooks` is a link, it installs none and exits 3: call `ontos hook pre-commit` and `ontos hook pre-push` from your own
 hooks instead. Each shim tries `ontos hook <type>` on `PATH`, then the hook's
 Python interpreter with `-m ontos`, and finally warns and permits the Git
 operation if no runtime is available.
