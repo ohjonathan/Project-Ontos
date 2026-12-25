@@ -360,6 +360,12 @@ def _generate_initial_context_map(root: Path, config, *, quiet: bool = False) ->
 
             if exit_code == 0 and not quiet:
                 print("   ✓ Context map generated", file=sys.stderr)
+            elif exit_code == 1 and not quiet:
+                print(
+                    "   ⚠ Context map generated, but some documents have errors. "
+                    "Run 'ontos map' to see them.",
+                    file=sys.stderr,
+                )
             elif exit_code != 0 and not quiet:
                 print(f"Warning: Context map generation returned code {exit_code}", file=sys.stderr)
         finally:

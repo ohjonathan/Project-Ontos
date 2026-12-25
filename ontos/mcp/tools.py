@@ -11,7 +11,12 @@ from typing import Any, Dict, Optional
 
 import ontos
 from ontos.commands.export_data import _snapshot_to_json
-from ontos.commands.map import CompactMode, GenerateMapOptions, generate_context_map
+from ontos.commands.map import (
+    CompactMode,
+    GenerateMapOptions,
+    build_map_config,
+    generate_context_map,
+)
 from ontos.core.config import required_version_incompatibility
 from ontos.core.content_hash import compute_content_hash
 from ontos.core.errors import OntosUserError
@@ -275,22 +280,13 @@ def context_map(
             code="E_INVALID_COMPACT",
         )
 
-    config_dict = {
-        "project_root": str(cache.workspace_root),
-        "project_name": cache.workspace_root.name,
-        "scope": resolve_scan_scope(None, cache.config.scanning.default_scope).value,
-        "allowed_orphan_types": cache.config.validation.allowed_orphan_types,
-        "allowed_orphan_paths": cache.config.validation.allowed_orphan_paths,
-        "allowed_external_dependency_paths": (
-            cache.config.validation.allowed_external_dependency_paths
-        ),
-        "docs_dir": str(cache.config.paths.docs_dir),
-        "logs_dir": str(cache.config.paths.logs_dir),
-        "is_contributor_mode": (cache.workspace_root / ".ontos-internal").is_dir(),
-    }
     markdown, validation = generate_context_map(
         cache.snapshot.documents,
-        config_dict,
+        build_map_config(
+            cache.workspace_root,
+            cache.config,
+            resolve_scan_scope(None, cache.config.scanning.default_scope),
+        ),
         GenerateMapOptions(
             compact=compact_modes[compact_key],
             max_dependency_depth=cache.config.validation.max_dependency_depth,
