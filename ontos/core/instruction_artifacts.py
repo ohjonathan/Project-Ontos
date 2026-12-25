@@ -26,8 +26,9 @@ _BLOCK_START_RE = re.compile(r"(?m)^<!-- ontos:start\b[^\r\n]*-->(?=[ \t]*\r?$)"
 _BLOCK_END_RE = re.compile(rf"(?m)^{re.escape(BLOCK_END)}(?=[ \t]*\r?$)")
 # A fenced code block that is closed. Markers inside it are an example.
 _FENCE_RE = re.compile(
-    r"(?ms)^ {0,3}(`{3,}(?!`)|~{3,}(?!~))[^`\r\n]*\r?\n"
-    r"(?:.*?\n)?? {0,3}\1[`~]*[ \t]*\r?$"
+    r"(?ms)^(?: {0,3}|(?P<item>[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)+))"
+    r"(?P<fence>`{3,}(?!`)|~{3,}(?!~))[^`\r\n]*\r?\n"
+    r"(?:.*?\n)??(?(item)[ \t]*| {0,3})(?P=fence)[`~]*[ \t]*\r?$"
 )
 # Ontos writes this inside its start marker. It tells the block apart from a
 # pair of markers that the user wrote as an example.

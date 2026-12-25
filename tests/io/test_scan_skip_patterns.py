@@ -208,3 +208,25 @@ class TestConfiguredFolders:
         )
 
         assert {p.name for p in found} == {"keep.md"}
+
+    @pytest.mark.parametrize("pattern", ["docs/drafts/*", "drafts/*", "drafts/"])
+    def test_a_folder_that_the_user_names_is_read(self, tmp_path, pattern):
+        from ontos.commands.scaffold import find_untagged_files
+
+        _touch(tmp_path, "docs/drafts/d.md")
+        _touch(tmp_path, "docs/drafts/old/e.md")
+        (tmp_path / ".ontos.toml").write_text(
+            f"[scanning]\nskip_patterns = ['{pattern}', 'old/*']\n", encoding="utf-8"
+        )
+
+        found = collect_scoped_documents(
+            tmp_path,
+            default_config(),
+            ScanScope.DOCS,
+            base_skip_patterns=[pattern, "old/*"],
+            explicit_dirs=[tmp_path / "docs" / "drafts"],
+        )
+        untagged = find_untagged_files([tmp_path / "docs" / "drafts"], root=tmp_path)
+
+        assert [p.name for p in found] == ["d.md"]
+        assert [p.name for p in untagged] == ["d.md"]

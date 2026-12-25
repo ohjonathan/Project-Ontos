@@ -129,6 +129,7 @@ def scan_documents(
     workspace_root: Optional[Path] = None,
     pattern_root: Optional[Path] = None,
     exclude_transient: bool = False,
+    named: bool = False,
 ) -> List[Path]:
     """Recursively find markdown files.
 
@@ -138,6 +139,8 @@ def scan_documents(
         workspace_root: Leave out files that are really outside this folder
         pattern_root: The project folder that the patterns start from, if it is
             not workspace_root
+        named: The user asked for these folders, so a pattern that covers a whole
+            folder of dirs does not apply to it
 
     Returns:
         List of markdown file paths
@@ -153,7 +156,7 @@ def scan_documents(
             if exclude_transient and is_transient_markdown(md_file):
                 continue
             if not matches_skip_pattern(
-                md_file, skip_patterns, pattern_root or workspace_root, dir_path
+                md_file, skip_patterns, pattern_root or workspace_root, dir_path, named
             ):
                 resolved = md_file.resolve()
                 if workspace_resolved is not None and not resolved.is_relative_to(workspace_resolved):
@@ -168,6 +171,7 @@ def matches_skip_pattern(
     skip_patterns: List[str],
     workspace_root: Optional[Path],
     scan_root: Path,
+    named: bool = False,
 ) -> bool:
     """Whether a configured skip pattern excludes this file."""
     rel_parts = _relative_segments(path, workspace_root, scan_root)
@@ -179,7 +183,9 @@ def matches_skip_pattern(
         # The full path too, for absolute patterns and ones like */private/*.
         fnmatch(str(path), pattern)
         or _matches_segment_run(
-            rel_parts, pattern, max(root_width, 0) if pattern in defaults else 0
+            rel_parts,
+            pattern,
+            max(root_width, 0) if named or pattern in defaults else 0,
         )
         for pattern in skip_patterns
     )
@@ -233,8 +239,9 @@ def _matches_segment_run(
     A pattern without a slash, such as ``draft*``, is about file names, so it
     never matches a folder.
 
-    ``root_width`` is given for the patterns that every project starts with. The
-    first ``root_width`` segments are the configured scan folder itself. A match
+    ``root_width`` is given for the patterns that every project starts with, and
+    for a folder that the user named. The first ``root_width`` segments are the
+    scan folder itself. A match
     inside them is ignored, and so is one that only adds ``*`` below them: a
     project that keeps its documents in ``archive`` wants them read.
     """

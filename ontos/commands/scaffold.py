@@ -125,6 +125,7 @@ def _find_untagged_files_with_failures(
                         [path.resolve()],
                         skip_patterns=skip_patterns,
                         workspace_root=root,
+                        named=True,
                         exclude_transient=True,
                     )
                 )

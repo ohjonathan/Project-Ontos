@@ -318,6 +318,20 @@ def test_a_quoted_block_in_a_code_fence_is_the_users_text(tmp_path, fence):
     )
 
 
+@pytest.mark.parametrize("item", ["2. ```bash", "- ```", "- ~~~", "  * 1. ```sh"])
+def test_a_code_fence_in_a_list_does_not_hide_the_block(tmp_path, item):
+    fence = "~~~" if "~" in item else "```"
+    path = _write(
+        tmp_path / "AGENTS.md",
+        f"# Mine\n\n{item}\n   npm test\n   {fence}\n\n"
+        f"{INSTRUCTION_BLOCK}\n\n{fence}\nmore\n{fence}\n",
+    )
+    text = _read(path)
+
+    assert _update(path) == (0, f"Unchanged {path}")
+    assert _read(path) == text
+
+
 def test_a_small_heading_the_user_added_survives_conversion(tmp_path):
     section = "#### Deploys\n\nAsk before deploying.\n\n| A |\n|---|\n| 1 |"
     text = GENERATED_AGENTS.replace("## Core Invariants", f"{section}\n\n## Core Invariants")

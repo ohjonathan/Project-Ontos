@@ -759,6 +759,31 @@ def test_promote_check_excludes_non_ready_from_ready_count(tmp_path, monkeypatch
 
 
 
+def test_consolidate_preview_lists_the_logs_next_to_a_refused_one(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".ontos.toml").write_text(
+        "[workflow]\nlog_retention_count = 1\n", encoding="utf-8"
+    )
+    logs = tmp_path / "docs" / "logs"
+    logs.mkdir(parents=True)
+    text = "---\nid: log_{0}\ntype: log\nevent_type: chore\n---\n## Goal\nGoal {0}\n"
+    for day in (1, 3, 4):
+        (logs / f"2020-01-0{day}-x.md").write_text(text.format(day), encoding="utf-8")
+    (tmp_path / "elsewhere.md").write_text(text.format(2), encoding="utf-8")
+    (logs / "2020-01-02-x.md").symlink_to(tmp_path / "elsewhere.md")
+
+    preview = _task_consolidate_logs(_build_context(tmp_path, quiet=True))
+
+    assert preview.status == "failed"
+    assert set(preview.changes) == {
+        "docs/logs/2020-01-01-x.md",
+        "docs/logs/2020-01-03-x.md",
+        "docs/strategy/decision_history.md",
+    }
+
+
 def test_sync_agents_preview_reports_a_file_outside_the_project(tmp_path):
     project = tmp_path / "project"
     project.mkdir()

@@ -427,6 +427,14 @@ def _run_consolidate_command(options: ConsolidateOptions) -> Tuple[int, str]:
     action = 'Would consolidate' if options.dry_run else 'Consolidated'
     output.info(f"{action} {consolidated_count} log(s).")
 
+    if failed:
+        refused = {path for _, path, _ in failed}
+        options.changed = (
+            [path for path in options.changed if path not in refused]
+            if consolidated_count
+            else []
+        )
+
     if failed and options.dry_run:
         return 5, f"Would fail to consolidate {len(failed)} logs: {failed[0][2]}"
 

@@ -377,7 +377,12 @@ def _task_consolidate_logs(ctx: MaintainContext) -> TaskResult:
             metrics=metrics,
             changes=_relative_paths(ctx, options.changed),
         )
-    return _fail(message or "Consolidation failed.", metrics=metrics, internal=True)
+    return _fail(
+        message or "Consolidation failed.",
+        metrics=metrics,
+        changes=_relative_paths(ctx, options.changed),
+        internal=True,
+    )
 
 
 @register_maintain_task(
