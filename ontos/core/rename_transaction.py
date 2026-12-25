@@ -14,6 +14,7 @@ done after the interruption is never overwritten.
 from __future__ import annotations
 
 import base64
+import glob
 import hashlib
 import json
 import logging
@@ -169,7 +170,7 @@ class RenameTransaction:
         return (
             "The rename was undone, except in files that changed while it ran: "
             f"{_name_some(changed, self.root)}. Check which ID they use, then "
-            "run the rename again."
+            f"run the rename again.{_where_text_is_kept(changed, self.root)}"
         )
 
 
@@ -198,10 +199,31 @@ def recover_rename_transaction(root: Path) -> List[Path]:
         raise OntosUserError(
             f"An earlier rename was interrupted, {what}: "
             f"{_name_some(changed, root)}. Check which ID they use, then run the "
-            "rename again.",
+            f"rename again.{_where_text_is_kept(changed, root)}",
             code="E_RENAME_INTERRUPTED",
         )
     return restored
+
+
+def _kept_copies(paths: Sequence[Path]) -> List[Path]:
+    """The hidden backups that are the only copy of a missing file."""
+    return [
+        backup
+        for path in paths
+        if not path.exists() and path.parent.is_dir()
+        for backup in sorted(path.parent.glob("." + glob.escape(path.name) + ".*.bak"))
+        if backup.stat().st_size
+    ]
+
+
+def _where_text_is_kept(changed: Sequence[Path], root: Path) -> str:
+    kept = _kept_copies(changed)
+    if not kept:
+        return ""
+    return (
+        f" Files that are missing now still have a copy: {_name_some(kept, root)}. "
+        "Rename it back, or delete it if you do not need it."
+    )
 
 
 def _name_some(paths: Sequence[Path], root: Path) -> str:
@@ -247,6 +269,12 @@ def _restore(
     not_replaced: Set[Path] = set()
     if staging_token is not None:
         not_replaced = _put_back_moved_files(paths, staging_token)
+    for entry in entries:
+        # The undo of older versions could delete files. Their text is only here.
+        if entry.new_sha256 is None and not os.path.lexists(entry.path):
+            entry.path.parent.mkdir(parents=True, exist_ok=True)
+            temp = _write_temp(entry.path, entry.content, entry.mode)
+            os.replace(temp, entry.path)
     states = [entry.state() for entry in entries]
     if any(
         entry.new_sha256 is None and state is not _FileState.ORIGINAL
@@ -259,9 +287,10 @@ def _restore(
         raise OntosUserError(
             "A rename by an older version of Ontos was interrupted. Ontos cannot "
             "tell whether these files were edited since, so it left them alone: "
-            f"{_name_some(unclear, root)}. Check which ID they use, delete "
+            f"{_name_some(unclear, root)}. If some documents still use the old ID, "
+            "change the renamed document's own ID back to it. Then delete "
             f"{JOURNAL_RELATIVE_PATH.as_posix()} and the hidden .tmp and .bak files "
-            "next to your documents, then run the rename again.",
+            "next to your documents, and run the rename again.",
             code="E_RENAME_INTERRUPTED",
         )
     undo = always_undo or bool(not_replaced) or _FileState.ORIGINAL in states
@@ -432,7 +461,10 @@ def _cleanup_staging_artifacts(
         raise RuntimeError("Invalid transaction staging token")
 
     changed_directories: Set[Path] = set()
+    kept = set(_kept_copies(destinations))
     for candidate in _staging_artifacts(destinations, staging_token):
+        if candidate in kept:
+            continue
         try:
             candidate.unlink()
         except FileNotFoundError:

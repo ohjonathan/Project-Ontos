@@ -139,8 +139,9 @@ def test_older_journal_does_not_say_whether_a_file_was_edited(
     assert doc.read_bytes() == b"after\n"
     assert transaction.journal.exists()
 
-    doc.write_bytes(b"before\n")
-    assert recover_rename_transaction(tmp_path) == []
+    doc.unlink()  # the undo of those versions could delete files
+    recover_rename_transaction(tmp_path)
+    assert doc.read_bytes() == b"before\n"
     assert not transaction.journal.exists()
 
 
@@ -290,13 +291,17 @@ def test_file_deleted_after_its_rename_does_not_come_back(
     other.write_bytes(b"after\n")
 
     if running:
-        assert "doc.md" in transaction.rollback()
+        message = transaction.rollback()
     else:
-        with pytest.raises(OntosUserError, match="doc.md"):
+        with pytest.raises(OntosUserError) as caught:
             recover_rename_transaction(tmp_path)
+        message = str(caught.value)
 
     assert not doc.exists()
-    assert not backup.exists()
+    # It may be the last copy: the staged version could also have been removed by
+    # something else than the rename.
+    assert backup.read_bytes() == b"before\n"
+    assert backup.name in message
     # Only the rename that is still running is undone. The other had finished.
     assert other.read_bytes() == (b"before\n" if running else b"after\n")
 

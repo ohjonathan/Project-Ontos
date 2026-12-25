@@ -11,6 +11,7 @@ import inspect
 from multiprocessing import Event, Process
 import os
 from pathlib import Path
+import signal
 import stat
 import tempfile
 import pytest
@@ -865,9 +866,20 @@ class TestSessionContext:
         rest = "old" if fails else "new"
         assert [doc.read_text(encoding="utf-8") for doc in docs] == ["new", rest, rest]
 
-    def test_interruption_right_after_a_write_is_undone(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("times", [1, 2])
+    def test_interruption_right_after_a_write_is_undone(
+        self, tmp_path, monkeypatch, times
+    ):
         ctx, docs = self._three_writes(tmp_path)
         real_replace = os.replace
+        undo = ctx._rollback_records
+
+        def press_ctrl_c_again(records):  # noqa: ANN001
+            if times == 2:
+                signal.raise_signal(signal.SIGINT)
+            return undo(records)
+
+        monkeypatch.setattr(ctx, "_rollback_records", press_ctrl_c_again)
 
         def replace_then_interrupt(source, target, **kwargs):  # noqa: ANN001
             real_replace(source, target, **kwargs)
@@ -881,6 +893,65 @@ class TestSessionContext:
 
         assert [doc.read_text(encoding="utf-8") for doc in docs] == ["old"] * 3
         assert [path.name for path in tmp_path.glob(".*.*.*")] == []
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+    def test_interruption_right_after_a_move_is_undone(self, tmp_path, monkeypatch):
+        history, log = tmp_path / "history.md", tmp_path / "log.md"
+        history.write_text("old", encoding="utf-8")
+        log.write_text("a log", encoding="utf-8")
+        ctx = SessionContext(repo_root=tmp_path, config={})
+        ctx.buffer_write(history, "with the log")
+        ctx.buffer_move(log, tmp_path / "archived.md")
+        real_replace = os.replace
+
+        def replace_then_interrupt(source, target, **kwargs):  # noqa: ANN001
+            real_replace(source, target, **kwargs)
+            if Path(target).name == "archived.md":
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr(context_module.os, "replace", replace_then_interrupt)
+
+        with pytest.raises(KeyboardInterrupt):
+            ctx.commit()
+
+        assert history.read_text(encoding="utf-8") == "old"
+        assert log.read_text(encoding="utf-8") == "a log"
+        assert not (tmp_path / "archived.md").exists()
+
+    @pytest.mark.parametrize("step", ["open", "fstat", "close"])
+    def test_interruption_during_preparation_leaves_no_hidden_file(
+        self, tmp_path, monkeypatch, step
+    ):
+        real = getattr(os, step)
+        interrupted, call = 0, 0
+        while True:
+            root = tmp_path / str(call)
+            root.mkdir()
+            ctx, docs = self._three_writes(root)
+            calls = 0
+
+            def interrupt_one_call(*args, **kwargs):  # noqa: ANN002, ANN003
+                nonlocal calls
+                result = real(*args, **kwargs)
+                calls += 1
+                if calls == call + 1:
+                    raise KeyboardInterrupt
+                return result
+
+            with monkeypatch.context() as patch:
+                patch.setattr(context_module.os, step, interrupt_one_call)
+                try:
+                    ctx.commit()
+                except (KeyboardInterrupt, OSError):  # a file closed twice
+                    interrupted += 1
+                else:
+                    if calls <= call:
+                        break
+            texts = {doc.read_text(encoding="utf-8") for doc in docs}
+            assert len(texts) == 1, call
+            assert not [p.name for p in root.glob(".*.md.*")], call
+            call += 1
+        assert interrupted > 5
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
     def test_commit_preserves_existing_file_mode(self, tmp_path):

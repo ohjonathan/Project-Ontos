@@ -10,6 +10,7 @@ Per v2.8 implementation plan, SessionContext:
 - Uses cross-platform advisory locking to serialize commit attempts
 """
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -17,7 +18,9 @@ from enum import Enum
 import errno
 import os
 import secrets
+import signal
 import stat
+import threading
 import time
 
 from ontos.core.errors import OntosUserError
@@ -90,6 +93,19 @@ class _CommitRecord:
     applied: bool = False
     expected: Optional[str] = None
     written: Optional[bytes] = None
+
+
+@contextmanager
+def _ignore_ctrl_c():
+    """Let an undo finish: a second Ctrl-C would leave files half changed."""
+    if threading.current_thread() is not threading.main_thread():
+        yield  # only the main thread gets KeyboardInterrupt
+        return
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous or signal.SIG_DFL)
 
 
 class FileChangedError(OntosUserError):
@@ -604,9 +620,11 @@ class SessionContext:
             if finished:
                 # Every file is in place. An undo could now delete a file whose
                 # backup is already gone, so only the tidying up is completed.
-                self._remove_backups(staged)
+                with _ignore_ctrl_c():
+                    self._remove_backups(staged)
                 raise
-            rollback_errors = self._rollback_records(staged)
+            with _ignore_ctrl_c():
+                rollback_errors = self._rollback_records(staged)
             detail = f"Commit failed: {e}"
             if rollback_errors:
                 detail += "; rollback failed: " + "; ".join(rollback_errors)
@@ -1060,6 +1078,10 @@ class SessionContext:
                     fd = os.open(anchor.path / name, flags, creation_mode)
             except FileExistsError:
                 continue
+            except BaseException:
+                # Ctrl-C can come right after the file was created.
+                self._unlink_entry(anchor, name, missing_ok=True)
+                raise
             return fd, name
 
     def _stage_text(
@@ -1111,7 +1133,9 @@ class SessionContext:
         except BaseException:
             if fd >= 0:
                 os.close(fd)
-            if staged_binding is not None:
+            if staged_binding is None:
+                self._unlink_entry(anchor, temp_name, missing_ok=True)
+            else:
                 try:
                     self._unlink_bound_entry(
                         anchor,
@@ -1136,14 +1160,18 @@ class SessionContext:
             suffix=".bak",
         )
         try:
-            info = os.fstat(fd)
-        finally:
-            os.close(fd)
-        return backup_name, self._regular_binding(
-            info,
-            anchor.path / backup_name,
-            "commit backup reservation",
-        )
+            try:
+                info = os.fstat(fd)
+            finally:
+                os.close(fd)
+            return backup_name, self._regular_binding(
+                info,
+                anchor.path / backup_name,
+                "commit backup reservation",
+            )
+        except BaseException:
+            self._unlink_entry(anchor, backup_name, missing_ok=True)
+            raise
 
     def _staging_prefix(self, final_name: str) -> str:
         """Return the hidden staging prefix for one destination.
@@ -1255,11 +1283,14 @@ class SessionContext:
             record.backup_binding = None
             record.backup_has_original = False
 
-    def _holds_staged_write(self, record: _CommitRecord) -> bool:
-        """Whether the staged version is already the visible file."""
+    def _is_in_place(self, record: _CommitRecord) -> bool:
+        """Whether the new or moved file is already the visible one."""
         assert record.final_anchor is not None
-        info = self._entry_stat(record.final_anchor, record.path.name)
-        return info is not None and self._binding_from_stat(info) == record.temp_binding
+        final = record.destination or record.path
+        info = self._entry_stat(record.final_anchor, final.name)
+        return info is not None and self._binding_from_stat(info) == (
+            record.source_binding if record.destination else record.temp_binding
+        )
 
     def _rollback_records(self, records: List[_CommitRecord]) -> List[str]:
         errors: List[str] = []
@@ -1269,7 +1300,9 @@ class SessionContext:
             can_restore_destination = True
             replaced_binding = None
 
-            if record.operation == FileOperation.MOVE and record.applied:
+            if record.operation == FileOperation.MOVE and (
+                record.applied or self._is_in_place(record)
+            ):
                 assert record.source_anchor is not None
                 assert record.source_binding is not None
                 try:
@@ -1294,7 +1327,7 @@ class SessionContext:
                 assert record.temp_binding is not None
                 try:
                     # An interruption can come before the write was noted.
-                    if record.applied or self._holds_staged_write(record):
+                    if record.applied or self._is_in_place(record):
                         record.temp_name = None
                         if (
                             self._read_entry(record.final_anchor, final.name)
