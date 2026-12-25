@@ -180,7 +180,7 @@ def _run_promote_command(options: PromoteOptions) -> Tuple[int, str]:
             root,
             config,
             effective_scope,
-            base_skip_patterns=ignore_patterns,
+            base_skip_patterns=[*config.scanning.skip_patterns, *ignore_patterns],
         )
 
     # 2. Extract info and filter promotable using canonical loader

@@ -127,3 +127,42 @@ class TestArchiveSubtreeExclusion:
 
         names = {p.relative_to(tmp_path.resolve()).as_posix() for p in documents}
         assert names == {"docs/keep.md"}
+
+
+class TestConfiguredFolders:
+    def test_documents_kept_inside_an_archive_folder_are_read(self, tmp_path):
+        (tmp_path / "archive" / "handbook").mkdir(parents=True)
+        config = default_config()
+        config.paths.docs_dir = "archive/handbook"
+        _touch(tmp_path, "archive/handbook/keep.md")
+        _touch(tmp_path, "archive/handbook/guides/keep.md")
+        _touch(tmp_path, "archive/handbook/archive/logs/old.md")
+
+        found = collect_scoped_documents(
+            tmp_path,
+            config,
+            ScanScope.DOCS,
+            base_skip_patterns=config.scanning.skip_patterns,
+        )
+
+        root = (tmp_path / "archive" / "handbook").resolve()
+        assert [p.relative_to(root).as_posix() for p in found] == [
+            "guides/keep.md",
+            "keep.md",
+        ]
+
+    def test_a_pattern_without_a_slash_is_about_file_names(self, tmp_path):
+        _touch(tmp_path, "docs/draft-one.md")
+        _touch(tmp_path, "docs/drafting/keep.md")
+        _touch(tmp_path, "docs/private/secret.md")
+
+        def scan(*patterns):
+            found = scan_documents(
+                [tmp_path / "docs"], list(patterns), workspace_root=tmp_path
+            )
+            return {p.name for p in found}
+
+        assert scan("draft*") == {"keep.md", "secret.md"}
+        assert scan("private") == {"draft-one.md", "keep.md", "secret.md"}
+        assert scan("private/") == {"draft-one.md", "keep.md"}
+        assert scan("private/**") == {"draft-one.md", "keep.md"}

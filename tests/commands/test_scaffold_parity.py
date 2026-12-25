@@ -211,3 +211,111 @@ def test_one_broken_file_does_not_stop_the_others(tmp_path: Path) -> None:
     assert (docs / "broken.md").read_text(encoding="utf-8").startswith("---\ntitle: Setup")
     # The loader leaves README files out unless they declare an ID.
     assert (docs / "README.md").read_text(encoding="utf-8") == "# Read me\n"
+
+
+def _scaffold(root: Path, *paths: Path, apply: bool = True):
+    from ontos.commands.scaffold import ScaffoldOptions, _run_scaffold_command
+
+    options = ScaffoldOptions(
+        paths=list(paths) or None, repo_root=root, apply=apply, dry_run=not apply
+    )
+    exit_code, _ = _run_scaffold_command(options)
+    return exit_code, options
+
+
+def test_editor_leftovers_in_a_named_folder_are_skipped(tmp_path: Path) -> None:
+    _init_scaffold_workspace(tmp_path)
+    docs = tmp_path / "docs"
+    leftover = docs / ".#note.md"
+    leftover.write_text("# Lock file\n", encoding="utf-8")
+    (docs / "note.md").write_text("# Note\n", encoding="utf-8")
+
+    _, options = _scaffold(tmp_path, docs)
+
+    assert options.changed == [(docs / "note.md").resolve()]
+    assert leftover.read_text(encoding="utf-8") == "# Lock file\n"
+
+
+def test_nothing_is_reported_as_done_when_the_write_fails(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from ontos.core.context import SessionContext
+
+    _init_scaffold_workspace(tmp_path)
+    (tmp_path / "docs" / "note.md").write_text("# Note\n", encoding="utf-8")
+
+    def fail(_self) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(SessionContext, "commit", fail)
+    exit_code, options = _scaffold(tmp_path)
+
+    captured = "".join(capsys.readouterr())
+    assert exit_code == 5
+    assert options.changed == []
+    assert "Scaffolded: " not in captured
+    assert "disk full" in captured
+
+
+def test_scaffold_keeps_the_id_that_other_documents_already_use(tmp_path: Path) -> None:
+    from ontos.io.files import load_documents, scan_documents
+    from ontos.io.yaml import parse_frontmatter_content
+
+    _init_scaffold_workspace(tmp_path)
+    docs = tmp_path / "docs"
+    for name in ("setup.md", "api/index.md", "guides/index.md", "getting-started.md"):
+        path = docs / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"# {name}\n", encoding="utf-8")
+    (docs / "uses.md").write_text(
+        "---\nid: uses\ntype: atom\ndepends_on: [setup, api_index]\n---\n",
+        encoding="utf-8",
+    )
+    # This one already has the ID that getting-started.md would get.
+    (docs / "taken.md").write_text(
+        "---\nid: getting_started\ntype: atom\n---\n", encoding="utf-8"
+    )
+
+    def ids():
+        loaded = load_documents(scan_documents([docs]), parse_frontmatter_content)
+        assert not loaded.duplicate_ids
+        return {
+            doc.filepath.relative_to(docs.resolve()).as_posix(): doc_id
+            for doc_id, doc in loaded.documents.items()
+        }
+
+    before = ids()
+    assert _scaffold(tmp_path)[0] == 0
+    after = ids()
+
+    assert before["getting-started.md"] == "getting-started"
+    assert after.pop("getting-started.md") == "docs_getting_started"
+    del before["getting-started.md"]
+    assert after == before
+    assert after["api/index.md"] == "api_index"
+
+
+def test_scaffolding_one_of_several_files_keeps_its_id(tmp_path: Path) -> None:
+    _init_scaffold_workspace(tmp_path)
+    for folder in ("api", "guides"):
+        path = tmp_path / "docs" / folder / "index.md"
+        path.parent.mkdir()
+        path.write_text(f"# {folder}\n", encoding="utf-8")
+    api = tmp_path / "docs" / "api" / "index.md"
+
+    assert _scaffold(tmp_path, api)[0] == 0
+
+    # Both were known by their folder; "index" would break links to api_index.
+    assert "id: api_index\n" in api.read_text(encoding="utf-8")
+
+
+def test_scaffold_leaves_instruction_files_alone(tmp_path: Path) -> None:
+    _init_scaffold_workspace(tmp_path)
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        (tmp_path / "docs" / name).write_text("# Rules\n", encoding="utf-8")
+
+    _, options = _scaffold(tmp_path, tmp_path / "docs")
+
+    assert options.changed == []
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        assert (tmp_path / "docs" / name).read_text(encoding="utf-8") == "# Rules\n"

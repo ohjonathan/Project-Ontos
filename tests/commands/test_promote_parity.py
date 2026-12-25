@@ -115,3 +115,25 @@ def test_promote_updates_quoted_curation_key_without_duplicate(tmp_path):
     updated = target.read_text(encoding="utf-8")
     assert "'curation_level': 0" not in updated
     assert updated.count("curation_level:") == 1
+
+
+def test_promote_leaves_out_what_the_config_skips(tmp_path, monkeypatch, capsys):
+    from ontos.commands.promote import PromoteOptions, promote_command
+
+    (tmp_path / ".ontos.toml").write_text(
+        "[ontos]\nversion = '3.0'\n[scanning]\nskip_patterns = ['drafts/*']\n",
+        encoding="utf-8",
+    )
+    for name in ("docs/note.md", "docs/drafts/early.md"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"---\nid: {path.stem}\ntype: atom\nstatus: draft\n---\n", encoding="utf-8"
+        )
+    monkeypatch.chdir(tmp_path)
+
+    promote_command(PromoteOptions(check=True))
+
+    shown = "".join(capsys.readouterr())
+    assert "note" in shown
+    assert "early" not in shown
