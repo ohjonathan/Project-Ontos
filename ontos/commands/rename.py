@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from ontos.core.body_refs import MatchType, ZoneType, scan_body_references
-from ontos.core.context import SessionContext
+from ontos.core.context import FileChangedError, SessionContext
 from ontos.core.errors import OntosUserError
 from ontos.core.frontmatter_edit import (
     InvalidDocumentEncodingError,
@@ -170,8 +170,8 @@ def rename_command(options: RenameOptions) -> int:
         try:
             repo_root = find_project_root()
             with workspace_lock(repo_root) as lock_guard:
-                recover_rename_transaction(repo_root)
-                return _rename_command_locked(options, lock_guard)
+                undone = recover_rename_transaction(repo_root)
+                return _rename_command_locked(options, lock_guard, len(undone))
         except OntosUserError:
             raise
         except Exception as exc:
@@ -280,10 +280,20 @@ def rename_command(options: RenameOptions) -> int:
     return 0
 
 
-def _rename_command_locked(options: RenameOptions, lock_guard) -> int:
+def _rename_command_locked(
+    options: RenameOptions, lock_guard, undone_files: int = 0
+) -> int:
     """Plan and commit an apply-mode rename under one workspace lock."""
 
     prepared, error = _prepare_plan(options, mode="apply")
+    if error is not None and undone_files:
+        error = replace(
+            error,
+            message=(
+                "An earlier, interrupted rename was undone first, which changed "
+                f"{undone_files} file(s). {error.message}"
+            ),
+        )
     if error is not None:
         if error.code in {"invalid_old_id", "invalid_new_id"}:
             raise OntosUserError(error.message, code="E_USER_INPUT")
@@ -343,18 +353,24 @@ def _rename_command_locked(options: RenameOptions, lock_guard) -> int:
         committed_paths = {path.resolve() for path in modified_paths}
         if planned_paths != committed_paths:
             raise RuntimeError("Commit result does not match the planned file set")
+    except FileChangedError as exc:
+        raise FileChangedError(
+            exc.path, transaction.rollback(unwritten=exc.path)
+        ) from exc
     except Exception as exc:
-        restored = transaction.rollback()
+        outcome = transaction.rollback()
         return _emit_error(
             options=options,
             mode="apply",
             scope=plan.scope,
             old_id=plan.old_id,
             new_id=plan.new_id,
-            error=RenameError(code="commit_failed", message=f"Rename rolled back: {exc}"),
+            error=RenameError(
+                code="commit_failed",
+                message=f"Rename rolled back: {exc}. {outcome}",
+            ),
             warnings=plan.warnings,
             partial_commit=False,
-            applied_paths=[str(path) for path in restored],
             summary=plan.summary,
         )
 
@@ -1452,7 +1468,7 @@ def _emit_error(
             ),
             "files": [],
             "applied_paths": list(applied_paths or []),
-            "post_apply_warning": POST_APPLY_WARNING if mode == "apply" else None,
+            "post_apply_warning": POST_APPLY_WARNING if applied_paths else None,
             "partial_commit": {
                 "detected": partial_commit,
                 "message": error.message if partial_commit else None,

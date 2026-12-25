@@ -84,7 +84,7 @@ def _run_migrate_command(options: MigrateOptions) -> Tuple[int, str]:
         root,
         config,
         effective_scope,
-        base_skip_patterns=ignore_patterns,
+        base_skip_patterns=[*ignore_patterns, *config.scanning.skip_patterns],
         explicit_dirs=options.dirs,
     )
 
@@ -225,7 +225,7 @@ def _run_migrate_command(options: MigrateOptions) -> Tuple[int, str]:
                 {"ontos_schema": new_fm["ontos_schema"]},
             )
             
-            ctx.buffer_write(f, new_content)
+            ctx.buffer_write(f, new_content, expected=original)
             output.success(f"Migrated: {f} → ontos_schema: {schema}")
             migrated_count += 1
         except Exception as e:

@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from ontos.core.context import SessionContext
+from ontos.core import rename_transaction
+from ontos.core.context import FileChangedError, SessionContext
 from ontos.core.errors import OntosUserError
 from ontos.core.rename_transaction import (
     JOURNAL_RELATIVE_PATH,
@@ -13,12 +14,24 @@ from ontos.core.rename_transaction import (
 )
 
 
+def _start_rename(root: Path, *names: str) -> tuple[RenameTransaction, list[Path]]:
+    """Record a rename of small documents from "before" to "after"."""
+    docs = [root / name for name in names]
+    for doc in docs:
+        doc.parent.mkdir(parents=True, exist_ok=True)
+        doc.write_bytes(b"before\n")
+    changes = [(doc, "before\n", "after\n") for doc in docs]
+    return RenameTransaction.prepare(root, changes), docs
+
+
 def test_interrupted_rename_restores_all_original_bytes(tmp_path: Path) -> None:
     first = tmp_path / "docs" / "first.md"
     second = tmp_path / "docs" / "second.md"
+    waiting = tmp_path / "docs" / "waiting.md"
     first.parent.mkdir()
     first.write_bytes(b"first-before\r\n")
     second.write_bytes(b"second-before\n")
+    waiting.write_bytes(b"waiting\n")
 
     first.chmod(0o644)
     RenameTransaction.prepare(
@@ -26,6 +39,7 @@ def test_interrupted_rename_restores_all_original_bytes(tmp_path: Path) -> None:
         [
             (first, "first-before\r\n", "first-after\n"),
             (second, "second-before\n", "second-after\n"),
+            (waiting, "waiting\n", "renamed\n"),
         ],
     )
     first.write_bytes(b"first-after\n")
@@ -121,23 +135,15 @@ def test_older_journal_is_recovered_only_when_nothing_would_be_lost(
 
     with pytest.raises(OntosUserError, match="docs/doc.md"):
         recover_rename_transaction(tmp_path)
-    assert doc.read_bytes() == b"after\n"
-    assert transaction.journal.exists()
 
-    doc.write_bytes(b"before\n")
-    assert recover_rename_transaction(tmp_path) == [doc]
+    assert doc.read_bytes() == b"after\n"
     assert not transaction.journal.exists()
 
 
 def test_recovery_removes_only_token_bound_session_staging_artifacts(
     tmp_path: Path,
 ) -> None:
-    doc = tmp_path / "docs" / "doc.md"
-    doc.parent.mkdir()
-    doc.write_bytes(b"before\n")
-    transaction = RenameTransaction.prepare(
-        tmp_path, [(doc, "before\n", "after\n")]
-    )
+    transaction, (doc, _) = _start_rename(tmp_path, "docs/doc.md", "docs/waiting.md")
     ctx = SessionContext(
         repo_root=tmp_path,
         config={},
@@ -169,12 +175,7 @@ def test_recovery_tolerates_staging_artifact_unlink_race(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    doc = tmp_path / "docs" / "doc.md"
-    doc.parent.mkdir()
-    doc.write_bytes(b"before\n")
-    transaction = RenameTransaction.prepare(
-        tmp_path, [(doc, "before\n", "after\n")]
-    )
+    transaction, (doc, _) = _start_rename(tmp_path, "docs/doc.md", "docs/waiting.md")
     artifact = doc.parent / (
         f".{doc.name}.{transaction.staging_token}.{'3' * 24}.tmp"
     )
@@ -209,26 +210,110 @@ def test_recovery_tolerates_staging_artifact_unlink_race(
 
 
 def test_recovery_keeps_work_done_after_the_interruption(tmp_path: Path) -> None:
-    names = ("done.md", "waiting.md", "edited.md")
-    docs = [tmp_path / name for name in names]
-    for doc in docs:
-        doc.write_text("before\n", encoding="utf-8")
-    transaction = RenameTransaction.prepare(
-        tmp_path, [(doc, "before\n", "after\n") for doc in docs]
+    transaction, docs = _start_rename(
+        tmp_path, "done.md", "waiting.md", "edited.md", "moved.md"
     )
-    docs[0].write_text("after\n", encoding="utf-8")
-    docs[2].write_text("before\nnew work\n", encoding="utf-8")
+    done, _, edited, moved = docs
+    done.write_bytes(b"after\n")
+    edited.write_bytes(b"after\nnew work\n")
+    moved.unlink()
 
-    with pytest.raises(OntosUserError, match="edited.md") as caught:
+    with pytest.raises(OntosUserError, match="edited.md, moved.md") as caught:
         recover_rename_transaction(tmp_path)
 
     assert caught.value.code == "E_RENAME_INTERRUPTED"
-    assert [doc.read_text(encoding="utf-8") for doc in docs] == [
-        "after\n",
-        "before\n",
-        "before\nnew work\n",
-    ]
-    assert transaction.journal.exists()
+    assert done.read_bytes() == b"before\n"
+    assert edited.read_bytes() == b"after\nnew work\n"
+    assert not moved.exists()
+    # The user has seen the message, so the next rename can go ahead.
+    assert not transaction.journal.exists()
+    assert recover_rename_transaction(tmp_path) == []
+
+
+def test_edit_saved_while_recovery_runs_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, (doc, _) = _start_rename(tmp_path, "doc.md", "waiting.md")
+    doc.write_bytes(b"after\n")
+    write_temp = rename_transaction._write_temp
+
+    def write_then_edit(path: Path, *args: object) -> Path:
+        temp = write_temp(path, *args)
+        doc.write_bytes(b"after\nnew work\n")
+        return temp
+
+    monkeypatch.setattr(rename_transaction, "_write_temp", write_then_edit)
+
+    with pytest.raises(OntosUserError, match="doc.md"):
+        recover_rename_transaction(tmp_path)
+
+    assert doc.read_bytes() == b"after\nnew work\n"
+    assert not list(tmp_path.glob(".doc.md.*"))
+
+
+def test_rename_that_had_finished_is_not_undone(tmp_path: Path) -> None:
+    transaction, docs = _start_rename(tmp_path, "a.md", "b.md")
+    for doc in docs:
+        doc.write_bytes(b"after\n")
+
+    assert recover_rename_transaction(tmp_path) == []
+
+    assert [doc.read_bytes() for doc in docs] == [b"after\n", b"after\n"]
+    assert not transaction.journal.exists()
+
+
+def test_file_left_only_under_its_backup_name_is_put_back(tmp_path: Path) -> None:
+    transaction, (doc, _) = _start_rename(tmp_path, "doc.md", "waiting.md")
+    doc.write_bytes(b"saved just before the crash\n")
+    doc.rename(tmp_path / f".doc.md.{transaction.staging_token}.{'1' * 24}.bak")
+
+    with pytest.raises(OntosUserError, match="doc.md"):
+        recover_rename_transaction(tmp_path)
+
+    assert doc.read_bytes() == b"saved just before the crash\n"
+    assert not list(tmp_path.glob(".doc.md.*"))
+
+
+def test_rollback_of_a_rename_that_wrote_nothing_needs_no_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transaction, _ = _start_rename(tmp_path, "a.md", "b.md")
+
+    def fail(*args: object) -> Path:
+        raise PermissionError("read-only folder")
+
+    monkeypatch.setattr(rename_transaction, "_write_temp", fail)
+
+    assert transaction.rollback() == "Nothing was changed; run the rename again."
+    assert not transaction.journal.exists()
+
+
+def test_leftover_of_an_unwritten_journal_is_removed(tmp_path: Path) -> None:
+    folder = tmp_path / JOURNAL_RELATIVE_PATH.parent
+    folder.mkdir(parents=True)
+    leftover = folder / f".rename.json.{'a' * 24}.tmp"
+    other = folder / ".rename.json.notes.tmp"
+    leftover.write_text("{", encoding="utf-8")
+    other.write_text("keep", encoding="utf-8")
+
+    assert recover_rename_transaction(tmp_path) == []
+    assert not leftover.exists()
+    assert other.exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="symlinks unavailable")
+def test_linked_state_folder_is_refused_before_anything_is_created(
+    tmp_path: Path,
+) -> None:
+    outside, root = tmp_path / "outside", tmp_path / "project"
+    outside.mkdir()
+    root.mkdir()
+    (root / ".ontos").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(RuntimeError, match="escapes the workspace"):
+        recover_rename_transaction(root)
+
+    assert list(outside.iterdir()) == []
 
 
 @pytest.mark.parametrize(
@@ -249,9 +334,10 @@ def test_planted_journal_cannot_write_outside_documents(
     transaction.journal.write_text(json.dumps(payload), encoding="utf-8")
     good.write_text("after\n", encoding="utf-8")
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(OntosUserError, match="rename.json") as caught:
         recover_rename_transaction(root)
 
+    assert caught.value.code == "E_RENAME_JOURNAL"
     assert good.read_text(encoding="utf-8") == "after\n"
     assert not (root / path).exists()
 
@@ -260,7 +346,7 @@ def test_prepare_refuses_a_file_edited_since_it_was_read(tmp_path: Path) -> None
     doc = tmp_path / "doc.md"
     doc.write_text("before\nnew work\n", encoding="utf-8")
 
-    with pytest.raises(OntosUserError, match="edited while"):
+    with pytest.raises(FileChangedError, match="Nothing was changed"):
         RenameTransaction.prepare(tmp_path, [(doc, "before\n", "after\n")])
 
     assert doc.read_text(encoding="utf-8") == "before\nnew work\n"
@@ -277,7 +363,7 @@ def test_rollback_undoes_the_rename_but_keeps_an_edited_file(tmp_path: Path) -> 
     renamed.write_text("after\n", encoding="utf-8")
     edited.write_text("new work\n", encoding="utf-8")
 
-    assert transaction.rollback() == [renamed]
+    assert "b.md. Check which ID they use" in transaction.rollback()
 
     assert renamed.read_text(encoding="utf-8") == "before\n"
     assert edited.read_text(encoding="utf-8") == "new work\n"

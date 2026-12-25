@@ -137,3 +137,43 @@ def test_promote_leaves_out_what_the_config_skips(tmp_path, monkeypatch, capsys)
     shown = "".join(capsys.readouterr())
     assert "note" in shown
     assert "early" not in shown
+
+
+def _two_drafts(root):
+    (root / ".ontos.toml").write_text("[ontos]\nversion = '3.0'\n", encoding="utf-8")
+    docs = [root / "docs" / name for name in ("a.md", "b.md")]
+    docs[0].parent.mkdir()
+    for doc in docs:
+        doc.write_text(
+            f"---\nid: {doc.stem}\ntype: atom\nstatus: draft\n---\n", encoding="utf-8"
+        )
+    return docs
+
+
+def test_promote_writes_each_answer_and_keeps_edits_made_meanwhile(
+    tmp_path, monkeypatch
+):
+    from ontos.commands import promote
+
+    first, second = _two_drafts(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    prompts = []
+
+    def answer(prompt=""):
+        prompts.append(prompt)
+        if len(prompts) == 3:  # the first question about the second document
+            assert "depends_on" in first.read_text(encoding="utf-8")
+            with first.open("a", encoding="utf-8") as handle:
+                handle.write("New work.\n")
+        if len(prompts) == 4:
+            raise KeyboardInterrupt
+        return "y" if "Promote" in prompt else "b"
+
+    monkeypatch.setattr("builtins.input", answer)
+
+    assert promote.promote_command(promote.PromoteOptions()) == 130
+
+    text = first.read_text(encoding="utf-8")
+    assert "depends_on" in text
+    assert text.endswith("New work.\n")
+    assert "depends_on" not in second.read_text(encoding="utf-8")

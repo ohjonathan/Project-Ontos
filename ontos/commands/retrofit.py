@@ -81,6 +81,7 @@ class RetrofitWarning:
 @dataclass
 class FilePlan:
     path: Path
+    original: str
     new_content: str
     edits: List[RetrofitEdit] = field(default_factory=list)
     warnings: List[RetrofitWarning] = field(default_factory=list)
@@ -193,7 +194,9 @@ def retrofit_command(options: RetrofitOptions) -> int:
 
     ctx = SessionContext.from_repo(prepared.scope_data.repo_root)
     for file_plan in files_to_apply:
-        ctx.buffer_write(file_plan.path, file_plan.new_content)
+        ctx.buffer_write(
+            file_plan.path, file_plan.new_content, expected=file_plan.original
+        )
 
     try:
         modified_paths = ctx.commit()
@@ -346,6 +349,7 @@ def _build_file_plan(doc: DocumentData) -> Optional[FilePlan]:
     except ValueError:
         return FilePlan(
             path=path,
+            original=decoded.original,
             new_content=decoded.original,
             edits=[],
             warnings=[
@@ -544,6 +548,7 @@ def _build_file_plan(doc: DocumentData) -> Optional[FilePlan]:
         except (TypeError, ValueError) as exc:
             return FilePlan(
                 path=path,
+                original=decoded.original,
                 new_content=decoded.original,
                 edits=[],
                 warnings=[
@@ -563,6 +568,7 @@ def _build_file_plan(doc: DocumentData) -> Optional[FilePlan]:
 
     return FilePlan(
         path=path,
+        original=decoded.original,
         new_content=new_content,
         edits=edits,
         warnings=warnings,

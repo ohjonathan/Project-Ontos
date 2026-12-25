@@ -79,8 +79,9 @@ def resolve_project_root(
 
 
 def is_inside(path: Path, root: Path) -> bool:
-    """Whether a path is below root once symlinks are followed."""
-    return path.resolve().is_relative_to(root.resolve())
+    """Whether a path is below root, outside ``.git``, once links are followed."""
+    path, root = path.resolve(), root.resolve()
+    return path.is_relative_to(root) and not is_git_internal(path.relative_to(root))
 
 
 def is_git_internal(relative: Path) -> bool:

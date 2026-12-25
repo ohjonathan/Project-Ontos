@@ -21,6 +21,7 @@ import stat
 import time
 
 from ontos.core.errors import OntosUserError
+from ontos.core.paths import is_git_internal
 from ontos.core.locking import (
     WorkspaceBinding,
     WorkspaceLockGuard,
@@ -88,6 +89,18 @@ class _CommitRecord:
     backup_has_original: bool = False
     applied: bool = False
     expected: Optional[str] = None
+    written: Optional[bytes] = None
+
+
+class FileChangedError(OntosUserError):
+    """Someone else changed a file while Ontos was about to replace it."""
+
+    def __init__(self, path: Path, outcome: str):
+        self.path = path  # before super(), which locks the fields
+        super().__init__(
+            f"{path} was edited, moved or deleted while Ontos was working. {outcome}",
+            code="E_FILE_CHANGED",
+        )
 
 
 @dataclass
@@ -327,6 +340,7 @@ class SessionContext:
                             temp_name=temp_name,
                             temp_binding=temp_binding,
                             expected=op.expected,
+                            written=(op.content or "").encode("utf-8"),
                         )
                     )
                 elif op.operation == FileOperation.DELETE:
@@ -398,6 +412,8 @@ class SessionContext:
                     raise RuntimeError(
                         f"delete source disappeared during commit: {record.path}"
                     )
+                if final_info is None and record.expected is not None:
+                    raise FileChangedError(record.path, "")
                 if final_info is not None:
                     if record.operation == FileOperation.DELETE:
                         assert record.source_binding is not None
@@ -502,11 +518,7 @@ class SessionContext:
                     if record.expected is not None and self._read_entry(
                         record.final_anchor, record.backup_name
                     ) != record.expected.encode("utf-8"):
-                        raise OntosUserError(
-                            f"{record.path} was edited while Ontos was working. "
-                            "Nothing was changed; run the command again.",
-                            code="E_FILE_CHANGED",
-                        )
+                        raise FileChangedError(record.path, "")
                     if record.operation == FileOperation.DELETE:
                         self._verify_entry_absent(
                             record.final_anchor,
@@ -615,6 +627,13 @@ class SessionContext:
             if rollback_errors:
                 detail += "; rollback failed: " + "; ".join(rollback_errors)
             self.error(detail)
+            if isinstance(e, FileChangedError):
+                raise FileChangedError(
+                    e.path,
+                    "Not everything could be undone: " + "; ".join(rollback_errors)
+                    if rollback_errors
+                    else "Nothing was changed; run the command again.",
+                ) from None
             raise
 
         finally:
@@ -689,6 +708,8 @@ class SessionContext:
             raise ValueError(f"{label} is outside the workspace: {path}")
         if candidate == root:
             raise ValueError(f"{label} must name a file inside the workspace: {path}")
+        if is_git_internal(candidate.relative_to(root)):
+            raise ValueError(f"{label} is inside .git: {path}")
 
         current = root
         relative = candidate.relative_to(root)
@@ -1255,6 +1276,11 @@ class SessionContext:
             elif record.operation == FileOperation.WRITE and record.applied:
                 assert record.temp_binding is not None
                 try:
+                    if (
+                        self._read_entry(record.final_anchor, final.name)
+                        != record.written
+                    ):
+                        raise RuntimeError("it was edited since, so it was left alone")
                     self._unlink_bound_entry(
                         record.final_anchor,
                         final.name,

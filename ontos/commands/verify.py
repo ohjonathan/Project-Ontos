@@ -103,7 +103,7 @@ def update_describes_verified(
             content,
             {"describes_verified": date_str},
         )
-        ctx.buffer_write(filepath, new_content)
+        ctx.buffer_write(filepath, new_content, expected=content)
         return True
     except InvalidDocumentEncodingError:
         raise
@@ -164,23 +164,25 @@ def verify_all_interactive(verify_date: date, output: OutputHandler, scope: Opti
             return int(ExitCode.USAGE)
             
         if response == 'y':
-            if update_describes_verified(Path(doc['filepath']), verify_date, ctx, output):
-                output.success(f"Updated describes_verified to {verify_date}")
-                updated += 1
-            else:
+            if not update_describes_verified(
+                Path(doc['filepath']), verify_date, ctx, output
+            ):
                 output.error("Failed to update")
                 failed += 1
+                continue
+            # Write now, so a later question cannot cost the answers so far.
+            try:
+                ctx.commit()
+            except Exception as exc:
+                output.error(f"Failed to update {doc['filepath']}: {exc}")
+                failed += 1
+                continue
+            output.success(f"Updated describes_verified to {verify_date}")
+            updated += 1
         else:
             output.info("Skipped")
             skipped += 1
             
-    if updated > 0:
-        try:
-            ctx.commit()
-        except Exception as exc:
-            output.error(f"Failed to commit verify updates: {exc}")
-            return int(ExitCode.INTERNAL)
-
     if failed:
         return int(ExitCode.INTERNAL)
         

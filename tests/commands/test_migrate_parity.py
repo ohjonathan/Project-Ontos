@@ -166,3 +166,19 @@ def test_schema_migrate_invalid_utf8_refuses_without_rewrite(tmp_path):
     assert str(target) in payload["message"]
     assert "Re-save the file as UTF-8" in payload["message"]
     assert target.read_bytes() == original
+
+
+def test_schema_migrate_leaves_out_what_the_config_skips(tmp_path, monkeypatch):
+    """Two archived logs may have the same ID; `consolidate` numbers the files."""
+    from ontos.commands.migrate import MigrateOptions, _run_migrate_command
+
+    (tmp_path / ".ontos.toml").write_text("[ontos]\nversion = '3.0'\n", encoding="utf-8")
+    archive = tmp_path / "docs" / "archive" / "logs"
+    archive.mkdir(parents=True)
+    for name in ("log.md", "log-2.md"):
+        (archive / name).write_text("---\nid: log\ntype: log\n---\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    exit_code, message = _run_migrate_command(MigrateOptions(check=True, quiet=True))
+
+    assert exit_code == 0, message

@@ -142,8 +142,7 @@ def apply_promotion(
         }
         new_content = patch_frontmatter_fields(content, updates)
         
-        ctx.buffer_write(filepath, new_content)
-        output.success(f"Promoted: {frontmatter.get('id')} → Level 2")
+        ctx.buffer_write(filepath, new_content, expected=content)
         return True
     except InvalidDocumentEncodingError:
         raise
@@ -264,6 +263,8 @@ def _run_promote_command(options: PromoteOptions) -> Tuple[int, str]:
             except Exception as exc:
                 output.error(f"Failed to commit promoted documents: {exc}")
                 return 5, f"Commit failed: {exc}"
+            for _, fm, _ in ready_docs:
+                output.success(f"Promoted: {fm.get('id')} → Level 2")
         return 0, f"Promoted {success_count} documents"
 
     # 5. Interactive Mode
@@ -328,17 +329,17 @@ def _run_promote_command(options: PromoteOptions) -> Tuple[int, str]:
         except InvalidDocumentEncodingError as exc:
             output.error(str(exc))
             return 5, str(exc)
-        if promoted:
-            success_count += 1
-        else:
+        if not promoted:
             return 5, f"Failed to promote {f}"
-
-    if success_count > 0:
+        # Write now, so a later question cannot cost the answers so far.
         try:
             ctx.commit()
         except Exception as exc:
-            output.error(f"Failed to commit promoted documents: {exc}")
+            output.error(f"Failed to write {f}: {exc}")
             return 5, f"Commit failed: {exc}"
+        output.success(f"Promoted: {doc_id} → Level 2")
+        success_count += 1
+
     if success_count > 0:
         output.success(f"Promoted {success_count} document(s) to Level 2")
     return 0, f"Promoted {success_count} documents"

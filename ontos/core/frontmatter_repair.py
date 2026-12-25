@@ -132,8 +132,9 @@ def apply_enum_repair_plan(
 
     ctx = SessionContext.from_repo(repo_root)
     for path, edits in grouped.items():
-        new_content = _apply_file_edits(path, edits)
-        ctx.buffer_write(path, new_content)
+        original = read_utf8_for_mutation(path)
+        new_content = _apply_file_edits(original, edits)
+        ctx.buffer_write(path, new_content, expected=original)
     return ctx.commit()
 
 
@@ -186,8 +187,7 @@ def _issue_to_edit(issue: DocumentLoadIssue) -> EnumRepairEdit:
     )
 
 
-def _apply_file_edits(path: Path, edits: Sequence[EnumRepairEdit]) -> str:
-    original = read_utf8_for_mutation(path)
+def _apply_file_edits(original: str, edits: Sequence[EnumRepairEdit]) -> str:
     parsed, _ = parse_frontmatter_content(original.removeprefix("\ufeff"))
     if not parsed:
         return original

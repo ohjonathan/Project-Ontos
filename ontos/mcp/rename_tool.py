@@ -44,7 +44,7 @@ from ontos.commands.rename import (
     build_rename_plan,
     validate_rename_ids,
 )
-from ontos.core.context import SessionContext
+from ontos.core.context import FileChangedError, SessionContext
 from ontos.core.errors import OntosInternalError, OntosUserError
 from ontos.core.git import is_workspace_clean
 from ontos.core.locking import (
@@ -273,6 +273,10 @@ def _commit_with_a3_rollback_and_rebuild(
     """Commit, or restore the exact touched paths and rebuild on failure."""
     try:
         return ctx.commit()
+    except FileChangedError as exc:
+        outcome = transaction.rollback(unwritten=exc.path)
+        _rebuild_safely(portfolio_index, slug, workspace_root, ctx=ctx)
+        raise FileChangedError(exc.path, outcome) from exc
     except Exception:
         transaction.rollback()
         _rebuild_safely(portfolio_index, slug, workspace_root, ctx=ctx)
@@ -319,11 +323,18 @@ def rename_document(
         ) as lock_guard:
             plan.lock_guard = lock_guard
             try:
-                recover_rename_transaction(plan.workspace_root)
+                undone = recover_rename_transaction(plan.workspace_root)
                 clean, reason = is_workspace_clean(plan.workspace_root)
                 if not clean:
+                    note = (
+                        "An earlier, interrupted rename was undone first, which "
+                        f"changed {len(undone)} file(s). "
+                        if undone
+                        else ""
+                    )
                     raise OntosUserError(
-                        "Workspace has uncommitted changes. Commit or stash before renaming. "
+                        f"{note}Workspace has uncommitted changes. Commit or stash "
+                        "before renaming. "
                         f"(Reason: {reason})",
                         code="E_DIRTY_WORKSPACE",
                     )
