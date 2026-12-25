@@ -11,7 +11,8 @@ on:
 
 jobs:
   golden-master:
-    runs-on: ubuntu-latest
+    # Newer Ubuntu images have no Python 3.9.
+    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     strategy:
       matrix:
         python-version: ["3.9", "3.10", "3.11", "3.12"]
