@@ -498,7 +498,7 @@ The server binds to one **primary workspace** (the `cwd` or `--workspace` path).
 Calling a core tool with a `workspace_id` that doesn't match the primary workspace returns `E_CROSS_WORKSPACE_NOT_SUPPORTED`. This is a deliberate safety boundary. To read another project's documents, change your `cwd` or run a second `ontos serve` instance.
 
 > [!NOTE]
-> Cross-workspace document reads and writes are not supported.
+> The server never writes to another project. With `--portfolio`, `search` and `get_context_bundle` can read from the other indexed projects.
 
 #### Example Workflow
 

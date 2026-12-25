@@ -751,8 +751,10 @@ is logged. Read-only mode does not write usage logs.
 
 ## 8. Git hooks
 
-`ontos init` can install executable shims in the repository's effective Git
-hooks directory. Each shim tries `ontos hook <type>` on `PATH`, then the hook's
+`ontos init` can install executable shims in the repository's `.git/hooks`
+folder. If `core.hooksPath` points Git to another folder, it installs none and
+exits 3: call `ontos hook pre-commit` and `ontos hook pre-push` from your own
+hooks instead. Each shim tries `ontos hook <type>` on `PATH`, then the hook's
 Python interpreter with `-m ontos`, and finally warns and permits the Git
 operation if no runtime is available.
 
@@ -786,7 +788,8 @@ repos:
 ```
 
 Existing non-Ontos hooks are preserved unless `ontos init --force` is used,
-which saves them as `.bak` first.
+which saves them as `.bak` first. This includes a hook that is a link: the
+script it points to is never changed.
 Prefer manual integration when a repository already has hook orchestration.
 
 ## 9. JSON and exit codes
