@@ -7,6 +7,8 @@ import json
 import re
 from datetime import datetime, timezone
 
+from ontos.core.paths import is_inside
+
 # Python 3.11+ has tomllib in stdlib; fall back to tomli for 3.9/3.10
 try:
     import tomllib
@@ -571,6 +573,12 @@ def _run_env_command(options: EnvOptions) -> Tuple[int, str]:
     if options.write:
         ontos_dir = workspace / ".ontos"
         env_md = ontos_dir / "environment.md"
+
+        if not is_inside(env_md, workspace):
+            return 2, (
+                f"Error: {env_md} is a link to a file outside this project. "
+                "Nothing was written."
+            )
 
         # v1.1: Safety check - require --force to overwrite existing file
         if env_md.exists() and not options.force:

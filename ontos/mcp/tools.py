@@ -19,8 +19,10 @@ from ontos.commands.map import (
 )
 from ontos.core.config import required_version_incompatibility
 from ontos.core.content_hash import compute_content_hash
+from ontos.core.context import SessionContext
 from ontos.core.errors import OntosUserError
 from ontos.core.ontology import TYPE_DEFINITIONS
+from ontos.core.paths import is_git_internal
 from ontos.core.snapshot import DocumentSnapshot
 from ontos.core.types import DocumentData, ValidationError, ValidationResult
 from ontos.core.warning_groups import (
@@ -286,6 +288,7 @@ def context_map(
             cache.workspace_root,
             cache.config,
             resolve_scan_scope(None, cache.config.scanning.default_scope),
+            cache.snapshot.load_result,
         ),
         GenerateMapOptions(
             compact=compact_modes[compact_key],
@@ -392,15 +395,17 @@ def export_graph(
                 code="E_READ_ONLY",
             )
         resolved_path, rel_path = _resolve_workspace_path(cache.workspace_root, export_to_file)
-        if resolved_path.suffix != ".json" or ".git" in Path(rel_path).parts:
+        if resolved_path.suffix != ".json" or is_git_internal(Path(rel_path)):
             raise OntosUserError(
                 "export_to_file must name a new .json file outside .git.",
                 code="E_INVALID_PATH",
             )
-        resolved_path.parent.mkdir(parents=True, exist_ok=True)
+        # A header can hold values that JSON has no type for, such as dates.
+        text = json.dumps(ordered_payload, indent=2, default=str)
         try:
-            with resolved_path.open("x", encoding="utf-8") as handle:
-                json.dump(ordered_payload, handle, indent=2)
+            SessionContext(
+                repo_root=cache.workspace_root, config={}
+            ).create_text_file_exclusively(resolved_path, text)
         except FileExistsError as exc:
             raise OntosUserError(
                 f"File already exists: {rel_path}. Choose a new file name.",

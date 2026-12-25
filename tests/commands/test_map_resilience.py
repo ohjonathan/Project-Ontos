@@ -157,3 +157,94 @@ def test_tier1_table_escaping(mock_docs):
     
     # Check for escaped pipe
     assert "Fix \\| Issue #123" in content
+
+
+BROKEN = "---\ntitle: Setup: part 2\n---\n"
+
+
+def _project(root, **docs):
+    (root / ".ontos.toml").write_text("[ontos]\nversion = '3.0'\n", encoding="utf-8")
+    (root / "docs").mkdir()
+    for name, text in docs.items():
+        (root / "docs" / f"{name}.md").write_text(text, encoding="utf-8")
+
+
+def test_the_map_is_never_written_outside_the_project(tmp_path, monkeypatch, capsys):
+    from ontos.commands.activate import run_activation
+    from ontos.commands.env import EnvOptions, _run_env_command
+
+    project = tmp_path / "project"
+    project.mkdir()
+    _project(project, note="# Note\n")
+    outside = tmp_path / "mine.txt"
+    outside.write_text("Mine.\n", encoding="utf-8")
+    try:
+        (project / "Ontos_Context_Map.md").symlink_to(outside)
+        (project / ".ontos").mkdir()
+        (project / ".ontos" / "environment.md").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    monkeypatch.chdir(project)
+
+    assert map_command(MapOptions()) == 2
+    assert "outside this project" in capsys.readouterr().err
+    code, payload = run_activation(None, write_map=True)
+    assert code == 2
+    assert payload["status"] == "not_usable"
+    assert _run_env_command(EnvOptions(path=project, write=True, force=True))[0] == 2
+
+    assert outside.read_text(encoding="utf-8") == "Mine.\n"
+    # A place the user names is theirs to choose.
+    assert map_command(MapOptions(output=tmp_path / "map.md", quiet=True)) == 0
+    assert (tmp_path / "map.md").exists()
+
+
+def test_activate_refreshes_the_map_when_no_document_loads(tmp_path, monkeypatch):
+    from ontos.commands.activate import run_activation
+
+    _project(tmp_path, broken=BROKEN)
+    context_map = tmp_path / "Ontos_Context_Map.md"
+    context_map.write_text("Describes documents that are gone.\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    _, payload = run_activation(None, write_map=True)
+
+    assert payload["map"]["refreshed"] is True
+    written = context_map.read_text(encoding="utf-8")
+    assert "documents that are gone" not in written
+    assert "docs/broken.md" in written
+
+
+def test_long_lists_of_skipped_files_are_cut_short(tmp_path, monkeypatch, capsys):
+    from ontos.commands.activate import ActivateOptions, activate_command
+
+    _project(tmp_path, good="# Good\n", **{f"bad_{n:02}": BROKEN for n in range(25)})
+    monkeypatch.chdir(tmp_path)
+
+    assert map_command(MapOptions(quiet=True)) == 1
+    written = (tmp_path / "Ontos_Context_Map.md").read_text(encoding="utf-8")
+    assert "bad_19.md" in written
+    assert "bad_20.md" not in written
+    assert "5 more" in written
+
+    activate_command(ActivateOptions())
+    shown = capsys.readouterr().out
+    assert "Skipped files:" in shown
+    assert "... and 20 more" in shown
+
+
+def test_aliases_follow_an_id_made_from_the_folder(tmp_path):
+    from ontos.io.files import load_documents, scan_documents
+    from ontos.io.yaml import parse_frontmatter_content
+
+    _project(tmp_path)
+    for folder in ("api", "guides"):
+        (tmp_path / "docs" / folder).mkdir()
+        (tmp_path / "docs" / folder / "index.md").write_text("# Hi\n", encoding="utf-8")
+
+    loaded = load_documents(
+        scan_documents([tmp_path / "docs"]), parse_frontmatter_content
+    ).documents
+
+    assert sorted(loaded) == ["api_index", "guides_index"]
+    assert not {"index"} & set(loaded["api_index"].aliases)

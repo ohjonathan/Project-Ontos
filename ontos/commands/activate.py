@@ -13,6 +13,7 @@ from ontos.commands.map import (
     _write_context_map_if_changed,
     build_map_config,
     generate_context_map,
+    outside_project_message,
 )
 from ontos.core.config import (
     ConfigError,
@@ -21,6 +22,7 @@ from ontos.core.config import (
     required_version_incompatibility,
 )
 from ontos.core.frontmatter_repair import enum_issue_summary
+from ontos.core.paths import is_inside
 from ontos.core.types import DocumentData
 from ontos.core.warning_groups import (
     format_group_lines,
@@ -140,6 +142,10 @@ def run_activation(
 
     effective_scope = resolve_scan_scope(scope, config.scanning.default_scope)
     output_path = project_root / config.paths.context_map
+    if write_map and not is_inside(output_path, project_root):
+        return int(ExitCode.USAGE), _not_usable(
+            outside_project_message(output_path), project_root=project_root
+        )
     doc_paths = collect_scoped_documents(
         project_root,
         config,
@@ -162,7 +168,7 @@ def run_activation(
     validation_errors = []
     validation_warnings = []
     validation_infos = []
-    if docs:
+    if docs or gen_config["skipped_files"]:
         content, validation = generate_context_map(
             docs,
             gen_config,

@@ -71,6 +71,7 @@ def _attach_pre_activate_warning(tool_name: str, validated: Dict[str, Any]) -> N
 
 
 DEFAULT_USAGE_LOG_PATH = "~/.config/ontos/usage.jsonl"
+_REFUSED_USAGE_LOGS: set[str] = set()  # paths already warned about
 DEFAULT_PORTFOLIO_DB_PATH = Path.home() / ".config" / "ontos" / "portfolio.db"
 CORE_TOOL_NAMES = {
     "activate",
@@ -445,7 +446,7 @@ def _register_core_tools(
             else ToolAnnotations(
                 readOnlyHint=False,
                 destructiveHint=False,
-                idempotentHint=True,
+                idempotentHint=False,
                 openWorldHint=False,
             )
         ),
@@ -1050,6 +1051,16 @@ def _log_usage(cache: SnapshotCache, tool_name: str) -> None:
 
     raw_path = cache.config.mcp.usage_log_path or DEFAULT_USAGE_LOG_PATH
     usage_path = Path(raw_path).expanduser()
+    # The path comes from the project, which may be someone else's.
+    if usage_path.resolve().suffix != ".jsonl":
+        if raw_path not in _REFUSED_USAGE_LOGS:
+            _REFUSED_USAGE_LOGS.add(raw_path)
+            print(
+                f"[ontos-mcp] Usage is not logged: usage_log_path must name a "
+                f".jsonl file, not {raw_path}",
+                file=sys.stderr,
+            )
+        return
     usage_path.parent.mkdir(parents=True, exist_ok=True)
     entry = {
         "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),

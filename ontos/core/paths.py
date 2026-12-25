@@ -78,6 +78,16 @@ def resolve_project_root(
     return Path(_discover_runtime_root_cached(_normalize_start_path(start_path)))
 
 
+def is_inside(path: Path, root: Path) -> bool:
+    """Whether a path is below root once symlinks are followed."""
+    return path.resolve().is_relative_to(root.resolve())
+
+
+def is_git_internal(relative: Path) -> bool:
+    """Whether a path leads into a ``.git`` folder, in any letter case."""
+    return any(part.lower() == ".git" for part in relative.parts)
+
+
 def is_ontos_repo(repo_root: Optional[Union[Path, str]] = None) -> bool:
     """Check if this is the Ontos repository itself (contributor mode).
 

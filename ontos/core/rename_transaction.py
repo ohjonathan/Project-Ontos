@@ -24,6 +24,7 @@ from typing import Iterable, List, Optional, Sequence, Tuple
 from uuid import uuid4
 
 from ontos.core.errors import OntosUserError
+from ontos.core.paths import is_git_internal
 
 
 JOURNAL_RELATIVE_PATH = Path(".ontos") / "transactions" / "rename.json"
@@ -251,9 +252,7 @@ def _read_journal(
             relative = destination.relative_to(root)
         except ValueError as exc:
             raise RuntimeError("Rename transaction entry escapes the workspace") from exc
-        if destination.suffix.lower() != ".md" or any(
-            part.lower() == ".git" for part in relative.parts
-        ):
+        if destination.suffix.lower() != ".md" or is_git_internal(relative):
             raise RuntimeError(
                 f"Rename transaction entry is not a document: {relative.as_posix()}"
             )

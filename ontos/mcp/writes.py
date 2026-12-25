@@ -43,6 +43,7 @@ from typing import Any, Callable, Dict, List, Optional
 from mcp.types import CallToolResult, TextContent
 
 from ontos.commands.log import _slugify as slugify_title
+from ontos.core.config import OntosConfig
 from ontos.core.context import SessionContext
 from ontos.core.curation import (
     create_scaffold,
@@ -61,8 +62,11 @@ from ontos.core.locking import (
     capture_workspace_binding,
     verify_workspace_binding,
 )
-from ontos.core.schema import serialize_frontmatter
+from ontos.core.paths import is_git_internal, is_inside
+from ontos.core.schema import serialize_frontmatter, validate_document_id
+from ontos.io.config import load_project_config
 from ontos.io.files import matches_skip_pattern
+from ontos.io.scan_scope import ScanScope, build_scope_roots
 from ontos.io.yaml import parse_frontmatter_content
 from ontos.mcp._validation import resolve_workspace_slug, validate_workspace_id
 from ontos.mcp.cache import SnapshotCache
@@ -206,6 +210,27 @@ def _rebuild_safely(
         portfolio_index.rebuild_workspace(slug, workspace_root)
     except Exception:
         traceback.print_exc(file=sys.stderr)
+
+
+def _create_and_rebuild(
+    plan: _Preflight, portfolio_index: Any, path: Path, content: str
+) -> None:
+    """Create a new file, then rebuild the index whether or not that worked."""
+    ctx = SessionContext(
+        repo_root=plan.workspace_root,
+        config={},
+        owns_lock=False,
+        expected_workspace_binding=plan.workspace_binding,
+        external_lock_guard=plan.lock_guard,
+    )
+    try:
+        ctx.create_text_file_exclusively(path, content)
+    except FileExistsError as exc:
+        raise OntosUserError(
+            f"File already exists: {path.name}", code="E_FILE_EXISTS"
+        ) from exc
+    finally:
+        _rebuild_safely(portfolio_index, plan.slug, plan.workspace_root)
 
 
 def _commit_and_rebuild(
@@ -437,11 +462,17 @@ def _scaffold_document_impl(
             code="E_FILE_EXISTS",
         )
 
-    if matches_skip_pattern(
-        resolved,
-        cache.config.scanning.skip_patterns,
-        plan.workspace_root,
-        plan.workspace_root,
+    config = _current_config(plan.workspace_root)
+    scan_roots = [
+        root.resolve()
+        for root in build_scope_roots(plan.workspace_root, config, ScanScope.LIBRARY)
+        if is_inside(resolved, root)
+    ] or [plan.workspace_root]
+    if all(
+        matches_skip_pattern(
+            resolved, config.scanning.skip_patterns, plan.workspace_root, scan_root
+        )
+        for scan_root in scan_roots
     ):
         raise OntosUserError(
             f"{path} matches a skip pattern in .ontos.toml, so Ontos would "
@@ -462,6 +493,7 @@ def _scaffold_document_impl(
     try:
         document = add_header_fields(body, fields)
         header = read_header(document)
+        validate_document_id(header.get("id"))
     except ValueError as exc:
         raise OntosUserError(
             f"The header in content is not valid: {exc}",
@@ -476,15 +508,7 @@ def _scaffold_document_impl(
     if not document.endswith("\n"):
         document += "\n"
 
-    ctx = SessionContext(
-        repo_root=plan.workspace_root,
-        config={},
-        owns_lock=False,
-        expected_workspace_binding=plan.workspace_binding,
-        external_lock_guard=plan.lock_guard,
-    )
-    ctx.buffer_write(resolved, document)
-    _commit_and_rebuild(ctx, portfolio_index, plan.slug, plan.workspace_root)
+    _create_and_rebuild(plan, portfolio_index, resolved, document)
 
     return {
         "success": True,
@@ -520,7 +544,7 @@ def _log_session_impl(
 
     title_slug = slugify_title(str(title))  # addendum A2 — title slugifier
     date_str = datetime.now().strftime("%Y-%m-%d")
-    logs_dir_raw = cache.config.paths.logs_dir or "docs/logs"
+    logs_dir_raw = _current_config(plan.workspace_root).paths.logs_dir or "docs/logs"
     logs_dir = Path(logs_dir_raw)
     if not logs_dir.is_absolute():
         logs_dir = plan.workspace_root / logs_dir
@@ -531,6 +555,10 @@ def _log_session_impl(
         raise OntosUserError(
             "Resolved log path escapes the workspace root.",
             code="E_PATH_OUTSIDE_WORKSPACE",
+        )
+    if is_git_internal(target.relative_to(plan.workspace_root.resolve())):
+        raise OntosUserError(
+            "logs_dir must not be inside .git.", code="E_INVALID_PATH"
         )
     if target.exists():
         raise OntosUserError(
@@ -556,15 +584,7 @@ def _log_session_impl(
     if body.strip():
         document += f"{body.rstrip()}\n"
 
-    ctx = SessionContext(
-        repo_root=plan.workspace_root,
-        config={},
-        owns_lock=False,
-        expected_workspace_binding=plan.workspace_binding,
-        external_lock_guard=plan.lock_guard,
-    )
-    ctx.buffer_write(target, document)
-    _commit_and_rebuild(ctx, portfolio_index, plan.slug, plan.workspace_root)
+    _create_and_rebuild(plan, portfolio_index, target, document)
 
     return {
         "success": True,
@@ -683,7 +703,7 @@ def _promote_document_impl(
         expected_workspace_binding=plan.workspace_binding,
         external_lock_guard=plan.lock_guard,
     )
-    ctx.buffer_write(target, document)
+    ctx.buffer_write(target, document, expected=original)
     _commit_and_rebuild(ctx, portfolio_index, plan.slug, plan.workspace_root)
 
     return {
@@ -712,4 +732,14 @@ def _resolve_inside_workspace(workspace_root: Path, raw_path: str) -> Path:
             "Path must resolve inside the workspace root.",
             code="E_PATH_OUTSIDE_WORKSPACE",
         )
+    if is_git_internal(resolved.relative_to(ws_resolved)):
+        raise OntosUserError("Path must not be inside .git.", code="E_INVALID_PATH")
     return resolved
+
+
+def _current_config(workspace_root: Path) -> OntosConfig:
+    """Read the config again: it may have changed since the server started."""
+    try:
+        return load_project_config(repo_root=workspace_root)
+    except Exception as exc:
+        raise OntosUserError(f"Config error: {exc}", code="E_CONFIG_ERROR") from exc

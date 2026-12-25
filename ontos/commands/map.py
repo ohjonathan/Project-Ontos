@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Any, Tuple
 
 from ontos import __version__ as ONTOS_VERSION
+from ontos.core.paths import is_inside
 from ontos.core.validation import ValidationOrchestrator
 from ontos.core.tokens import estimate_tokens, format_token_count
 from ontos.core.types import DocumentData, DocumentStatus, ValidationResult
@@ -91,6 +92,14 @@ def _without_generated_timestamps(content: str) -> str:
                 break
         normalized.append(value + ending)
     return "".join(normalized)
+
+
+def outside_project_message(path: Path) -> str:
+    """Explain why Ontos does not write to a linked file elsewhere."""
+    return (
+        f"{path} is a link to a file outside this project. Nothing was written. "
+        "Delete the link, then run the command again."
+    )
 
 
 def _write_context_map_if_changed(output_path: Path, content: str) -> bool:
@@ -1027,6 +1036,19 @@ def map_command(options: MapOptions) -> int:
 
     # Determine paths
     output_path = options.output or (project_root / config.paths.context_map)
+    if options.output is None and not is_inside(output_path, project_root):
+        message = outside_project_message(output_path)
+        if options.json_output:
+            emit_command_error(
+                command="map",
+                exit_code=ExitCode.USAGE,
+                code="E_PATH_OUTSIDE_WORKSPACE",
+                message=message,
+                result_kind="diagnostic",
+            )
+        elif not options.quiet:
+            print(f"Error: {message}", file=sys.stderr)
+        return int(ExitCode.USAGE)
 
     # Scan using shared scope utility.
     effective_scope = resolve_scan_scope(options.scope, config.scanning.default_scope)

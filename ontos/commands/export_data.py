@@ -186,9 +186,9 @@ def _run_export_data_command(options: ExportDataOptions) -> Tuple[int, str]:
 
         # Serialize
         if options.deterministic:
-            json_str = json.dumps(data, indent=2, sort_keys=True)
+            json_str = json.dumps(data, indent=2, sort_keys=True, default=str)
         else:
-            json_str = json.dumps(data, indent=2)
+            json_str = json.dumps(data, indent=2, default=str)
     except Exception as e:
         return 5, f"Error creating export: {e}"
 
