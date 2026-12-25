@@ -204,3 +204,20 @@ def test_enum_repair_preserves_case_inline_comments_and_crlf(tmp_path):
     assert "original_type: Proposal\r\n" in updated
     assert "original_status: DONE\r\n" in updated
     assert "\n" not in updated.replace("\r\n", "")
+
+
+def test_hyphenated_in_progress_is_repaired(tmp_path):
+    path = tmp_path / "docs" / "task.md"
+    path.parent.mkdir()
+    path.write_text(
+        "---\nid: task\ntype: log\nstatus: in-progress # WIP note\n---\nBody.\n",
+        encoding="utf-8",
+    )
+
+    plan = build_enum_repair_plan([path])
+    apply_enum_repair_plan(plan, repo_root=tmp_path)
+
+    parsed, _ = parse_frontmatter_content(path.read_text(encoding="utf-8"))
+    assert parsed["status"] == "in_progress"
+    assert parsed["original_status"] == "in-progress"
+    assert "# WIP note" in path.read_text(encoding="utf-8")
