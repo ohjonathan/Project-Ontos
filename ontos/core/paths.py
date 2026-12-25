@@ -9,12 +9,10 @@ the Ontos 5.x release line for import compatibility. They are deprecated in
 configuration, resolve the project root at runtime, and construct paths with
 ``pathlib.Path``.
 
-IMPURE: Many functions use os.path.exists() and imports from config modules.
+IMPURE: Many functions use os.path.exists().
 """
 
 import os
-import importlib
-import importlib.util
 import warnings
 from functools import lru_cache
 from datetime import datetime
@@ -92,67 +90,12 @@ def is_ontos_repo(repo_root: Optional[Union[Path, str]] = None) -> bool:
 
 
 def resolve_config(setting_name: str, default=None, warn_legacy: bool = True):
-    """Resolve a config value with legacy compatibility.
+    """Return ``default``.
 
-    Resolution order:
-    1. ``ontos_config.py`` override (if present on PYTHONPATH)
-    2. ``ontos_config_defaults.py`` fallback (if present on PYTHONPATH)
-    3. Provided ``default`` argument
+    Kept for import compatibility until v6.0.0. Ontos no longer runs a
+    project's ``ontos_config.py``; settings come from ``.ontos.toml``.
     """
-    if importlib.util.find_spec("ontos_config") is not None:
-        try:
-            user_config = importlib.import_module("ontos_config")
-        except Exception as exc:
-            if warn_legacy:
-                _warn_legacy_config_import_failure("ontos_config.py", exc)
-        else:
-            if warn_legacy:
-                _warn_legacy_config()
-            if hasattr(user_config, setting_name):
-                return getattr(user_config, setting_name)
-
-    if importlib.util.find_spec("ontos_config_defaults") is not None:
-        try:
-            defaults_module = importlib.import_module("ontos_config_defaults")
-        except Exception as exc:
-            if warn_legacy:
-                _warn_legacy_config_import_failure("ontos_config_defaults.py", exc)
-        else:
-            if hasattr(defaults_module, setting_name):
-                return getattr(defaults_module, setting_name)
-
     return default
-
-
-_legacy_config_warning_emitted = False
-_legacy_config_import_failure_warned = set()
-
-
-def _warn_legacy_config() -> None:
-    """Warn once when legacy ontos_config.py is detected."""
-    global _legacy_config_warning_emitted
-    if _legacy_config_warning_emitted:
-        return
-    _legacy_config_warning_emitted = True
-    warnings.warn(
-        "Legacy ontos_config.py detected; this path is deprecated and will be removed "
-        "in a future release. Use .ontos.toml.",
-        FutureWarning,
-        stacklevel=3,
-    )
-
-
-def _warn_legacy_config_import_failure(module_label: str, exc: Exception) -> None:
-    """Warn once when a legacy config module exists but cannot be imported."""
-    if module_label in _legacy_config_import_failure_warned:
-        return
-    _legacy_config_import_failure_warned.add(module_label)
-    warnings.warn(
-        f"Failed to load legacy {module_label} ({exc.__class__.__name__}: {exc}). "
-        "Ignoring legacy config and falling back to defaults. Use .ontos.toml.",
-        FutureWarning,
-        stacklevel=3,
-    )
 
 
 # Track deprecation warnings to avoid spam
@@ -179,7 +122,7 @@ def _warn_deprecated(old_path: str, new_path: str) -> None:
 
 
 def _runtime_docs_and_logs_dirs(root: Path) -> tuple[str, Optional[str]]:
-    """Resolve docs/logs dirs from runtime project config with legacy fallback."""
+    """Resolve docs/logs dirs from runtime project config, or the defaults."""
     try:
         from ontos.io.config import load_project_config
 
@@ -188,10 +131,7 @@ def _runtime_docs_and_logs_dirs(root: Path) -> tuple[str, Optional[str]]:
         logs_dir = str(config.paths.logs_dir).strip() if getattr(config.paths, "logs_dir", None) else None
         return docs_dir, logs_dir
     except Exception:
-        docs_dir = str(resolve_config("DOCS_DIR", "docs")).strip()
-        logs_dir_raw = resolve_config("LOGS_DIR", None)
-        logs_dir = str(logs_dir_raw).strip() if logs_dir_raw else None
-        return docs_dir, logs_dir
+        return "docs", None
 
 
 def _get_logs_dir(repo_root: Optional[Union[Path, str]] = None) -> str:

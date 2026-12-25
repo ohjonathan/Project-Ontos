@@ -8,7 +8,7 @@ import re
 from datetime import datetime
 from typing import List, Dict
 
-from ontos.core.paths import resolve_config, _warn_deprecated
+from ontos.core.paths import _warn_deprecated
 
 try:
     from ontos import __version__ as ONTOS_VERSION
@@ -45,7 +45,7 @@ def _resolve_runtime_docs_dir(root: str) -> tuple:
         config = load_project_config(repo_root=Path(root))
         docs_dir_cfg = str(config.paths.docs_dir).strip()
     except Exception:
-        docs_dir_cfg = str(resolve_config("DOCS_DIR", "docs")).strip()
+        docs_dir_cfg = "docs"
 
     if os.path.isabs(docs_dir_cfg):
         return docs_dir_cfg, docs_dir_cfg

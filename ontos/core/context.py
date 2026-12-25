@@ -150,34 +150,8 @@ class SessionContext:
 
     @classmethod
     def from_repo(cls, repo_root: Path) -> 'SessionContext':
-        """Factory method to create context from repository path.
-
-        This encapsulates config loading logic.
-        
-        Args:
-            repo_root: Path to the repository root.
-            
-        Returns:
-            SessionContext instance with loaded configuration.
-        """
-        # Build a config dict from the resolved settings
-        config = {}
-        config_keys = [
-            'DOCS_DIR', 'AUTO_ARCHIVE_ON_PUSH', 'AUTO_CONSOLIDATE',
-            'LOG_RETENTION_COUNT', 'ONTOS_MODE', 'DEFAULT_SOURCE',
-            'SKIP_PATTERNS', 'LOGS_DIR', 'SCAN_DIRECTORIES'
-        ]
-        
-        # Try to load config values
-        try:
-            import ontos_config
-            for key in config_keys:
-                if hasattr(ontos_config, key):
-                    config[key] = getattr(ontos_config, key)
-        except ImportError:
-            pass
-            
-        return cls(repo_root=repo_root, config=config)
+        """Create a context for the repository at ``repo_root``."""
+        return cls(repo_root=repo_root, config={})
 
     def buffer_write(self, path: Path, content: str) -> None:
         """Buffer a file write for later commit.
