@@ -16,7 +16,6 @@ from ontos.core.instruction_artifacts import generate_claude_file
 class ExportOptions:
     """Configuration for export command."""
     output_path: Optional[Path] = None
-    force: bool = False
 
 
 def find_repo_root() -> Path:
@@ -34,15 +33,15 @@ def find_repo_root() -> Path:
 
 def _run_export_command(options: ExportOptions) -> Tuple[int, str]:
     """
-    Generate CLAUDE.md file.
+    Create CLAUDE.md or update its Ontos block.
 
     Returns:
         Tuple of (exit_code, message)
 
     Exit Codes:
         0: Success
-        1: File exists (use --force)
-        2: Configuration error
+        2: Configuration error, or an Ontos block that needs manual repair
+        5: The file could not be written
     """
     try:
         repo_root = find_repo_root()
@@ -52,7 +51,6 @@ def _run_export_command(options: ExportOptions) -> Tuple[int, str]:
     return generate_claude_file(
         repo_root=repo_root,
         output_path=options.output_path,
-        force=options.force,
     )
 
 

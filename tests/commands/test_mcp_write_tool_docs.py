@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ontos.commands.agents import generate_agents_content
+from ontos.core.instruction_protocol import INSTRUCTION_BLOCK
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -22,9 +22,8 @@ def test_manual_mentions_mcp_write_tools_and_contracts() -> None:
         assert token in content
 
 
-def test_generated_agents_mentions_mcp_write_tools_and_contracts(monkeypatch) -> None:
-    monkeypatch.chdir(REPO_ROOT)
-    content = generate_agents_content()
+def test_instruction_block_mentions_mcp_write_tools_and_contracts() -> None:
+    content = INSTRUCTION_BLOCK
 
     for token in (
         "scaffold_document",

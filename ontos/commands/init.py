@@ -311,7 +311,7 @@ def _run_init_command(options: InitOptions) -> Tuple[int, str]:
     # 9. Build success message
     msg = f"Initialized Ontos in {project_root}\n"
     msg += f"Created: .ontos.toml, {config.paths.context_map}\n"
-    msg += "Tip: Run 'ontos agents' to regenerate instruction files"
+    msg += "Using Claude Code? Run 'ontos export claude' to connect CLAUDE.md too"
 
     return hooks_status, msg
 
@@ -387,10 +387,9 @@ def _generate_initial_context_map(root: Path, config, *, quiet: bool = False) ->
 
 
 def _generate_agents_file(root: Path, *, quiet: bool = False) -> None:
-    """
-    Generate AGENTS.md file after init.
-    
-    Non-fatal on failure per spec v1.1 Section 4.3.1.
+    """Create AGENTS.md, or add the Ontos block to an existing one.
+
+    A failure here does not fail init.
     """
     try:
         from ontos.core.instruction_artifacts import generate_agents_files
@@ -398,19 +397,11 @@ def _generate_agents_file(root: Path, *, quiet: bool = False) -> None:
         exit_code, message = generate_agents_files(
             repo_root=root,
             output_path=root / "AGENTS.md",
-            force=False,
-            format="agents",
-            all_formats=False,
-            scope=None,
         )
 
-        if exit_code == 0 and not quiet:
-            print("   ✓ AGENTS.md generated", file=sys.stderr)
-        elif exit_code == 1 and not quiet:
-            # File already exists, not an error
-            print("   ✓ AGENTS.md exists", file=sys.stderr)
-        elif exit_code not in (0, 1) and not quiet:
-            print(f"Warning: AGENTS.md generation failed: {message}", file=sys.stderr)
+        if not quiet:
+            prefix = "   ✓ " if exit_code == 0 else "Warning: "
+            print(prefix + message, file=sys.stderr)
     except Exception as e:
         if not quiet:
             print(f"Warning: Could not generate AGENTS.md: {e}", file=sys.stderr)

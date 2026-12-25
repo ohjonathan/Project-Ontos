@@ -641,9 +641,13 @@ def _register_serve(subparsers, parent):
 
 def _register_agents(subparsers, parent):
     """Register agents command."""
-    p = subparsers.add_parser("agents", help="Generate AGENTS.md and .cursorrules", parents=[parent])
+    p = subparsers.add_parser(
+        "agents",
+        help="Add or update the Ontos block in AGENTS.md and .cursorrules",
+        parents=[parent],
+    )
     p.add_argument("--force", "-f", action="store_true",
-                   help="Overwrite existing files (creates .bak backup)")
+                   help="Accepted for compatibility; existing files are never overwritten")
     p.add_argument("--format", choices=["agents", "cursor"], default="agents",
                    help="Output format (default: agents)")
     p.add_argument("--all", dest="all_formats", action="store_true",
@@ -658,7 +662,7 @@ def _register_agent_export(subparsers, parent):
     """Register agent-export command (deprecated alias for agents)."""
     p = subparsers.add_parser("agent-export", help=argparse.SUPPRESS, parents=[parent])
     p.add_argument("--force", "-f", action="store_true",
-                   help="Overwrite existing file")
+                   help="Accepted for compatibility; existing files are never overwritten")
     p.add_argument("--output", "-o", type=Path,
                    help="Output path")
     _add_scope_argument(p)
@@ -680,7 +684,7 @@ def _register_export(subparsers, parent):
     export_parser.add_argument(
         "--force", "-f",
         action="store_true",
-        help="Overwrite existing files where applicable",
+        help="Accepted for compatibility; existing files are never overwritten",
     )
     _add_scope_argument(export_parser)
     export_subparsers = export_parser.add_subparsers(
@@ -715,13 +719,13 @@ def _register_export(subparsers, parent):
     # export claude
     claude_parser = export_subparsers.add_parser(
         "claude",
-        help="Generate CLAUDE.md file",
+        help="Add or update the Ontos block in CLAUDE.md",
         parents=[parent]
     )
     claude_parser.add_argument("-o", "--output", type=Path,
                                help="Output path (default: CLAUDE.md)")
     claude_parser.add_argument("--force", "-f", action="store_true",
-                               help="Overwrite existing file")
+                               help="Accepted for compatibility; existing files are never overwritten")
     claude_parser.set_defaults(func=_cmd_export_claude)
 
     # Deprecated: bare 'export' defaults to 'export claude' with warning
@@ -1390,10 +1394,8 @@ def _cmd_agents(args) -> int:
 
     options = AgentsOptions(
         output_path=args.output,
-        force=args.force,
         format=getattr(args, 'format', 'agents'),
         all_formats=getattr(args, 'all_formats', False),
-        scope=getattr(args, "scope", None),
     )
 
     with _suppress_command_output_for_json(args.json):
@@ -1463,13 +1465,7 @@ def _cmd_agent_export(args) -> int:
     
     from ontos.commands.agents import AgentsOptions, _run_agents_command
 
-    options = AgentsOptions(
-        output_path=args.output,
-        force=args.force,
-        format="agents",
-        all_formats=False,
-        scope=getattr(args, "scope", None),
-    )
+    options = AgentsOptions(output_path=args.output)
 
     with _suppress_command_output_for_json(args.json):
         exit_code, message = _run_agents_command(options)
@@ -1541,7 +1537,6 @@ def _cmd_export_claude(args) -> int:
 
     options = ExportClaudeOptions(
         output_path=args.output,
-        force=args.force,
         quiet=args.quiet,
         json_output=args.json,
     )
@@ -1587,11 +1582,7 @@ def _cmd_export_deprecated(args) -> int:
             return 2
 
         with _suppress_command_output_for_json(args.json):
-            exit_code, results = generate_all_instruction_exports(
-                repo_root=repo_root,
-                force=getattr(args, "force", False),
-                scope=getattr(args, "scope", None),
-            )
+            exit_code, results = generate_all_instruction_exports(repo_root=repo_root)
         artifacts = {
             name: {
                 "path": item.path,
@@ -1625,8 +1616,6 @@ def _cmd_export_deprecated(args) -> int:
     # Ensure args has required attributes for _cmd_export_claude
     if not hasattr(args, 'output'):
         setattr(args, 'output', None)
-    if not hasattr(args, 'force'):
-        setattr(args, 'force', False)
 
     # Delegate to export claude
     return _cmd_export_claude(args)

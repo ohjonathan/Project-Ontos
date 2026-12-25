@@ -733,20 +733,10 @@ def _extract_cli_version(stdout: str, stderr: str) -> Optional[str]:
 
 
 def check_agents_staleness(repo_root: Optional[Path] = None) -> CheckResult:
-    """Check 8: AGENTS.md ownership and content-based staleness.
-
-    (#173) Replaces the old mtime comparison, which reported opposite
-    freshness for identical trees across clones/worktrees and drove forced
-    regeneration over hand-authored files. A file without Ontos provenance
-    is reported by ownership — never as "stale" — and Ontos-owned content
-    is compared semantically against what would be generated now.
-    """
+    """Check 8: AGENTS.md is connected to Ontos and its block is up to date."""
     from ontos.core.instruction_artifacts import (
-        OWNERSHIP_MANAGED_BLOCK,
-        OWNERSHIP_MISSING,
-        OWNERSHIP_USER_MANAGED,
-        classify_instruction_ownership,
-        is_agents_semantically_stale,
+        InstructionFileState,
+        inspect_instruction_file,
     )
 
     try:
@@ -759,58 +749,41 @@ def check_agents_staleness(repo_root: Optional[Path] = None) -> CheckResult:
             details=str(e),
         )
 
-    agents_path = root / "AGENTS.md"
-    ownership = classify_instruction_ownership(agents_path)
-
-    if ownership == OWNERSHIP_MISSING:
-        return CheckResult(
-            name="agents_staleness",
-            status="warning",
-            message="AGENTS.md not found",
-            details="Run 'ontos agents' to generate"
-        )
-
-    if ownership == OWNERSHIP_USER_MANAGED:
-        return CheckResult(
-            name="agents_staleness",
-            status="success",
-            message="AGENTS.md is user-managed; Ontos will not regenerate it",
-        )
-
-    if ownership == OWNERSHIP_MANAGED_BLOCK:
-        return CheckResult(
-            name="agents_staleness",
-            status="success",
-            message=(
-                "AGENTS.md embeds a USER CUSTOM block but has no Ontos "
-                "generation header; not auto-synced"
-            ),
-        )
-
-    try:
-        if is_agents_semantically_stale(root):
-            return CheckResult(
-                name="agents_staleness",
-                status="warning",
-                message=(
-                    "AGENTS.md content is stale relative to project state. "
-                    "Run 'ontos map --sync-agents' to regenerate."
-                ),
-            )
-
-        return CheckResult(
-            name="agents_staleness",
-            status="success",
-            message="AGENTS.md up to date"
-        )
-
-    except Exception as e:
-        return CheckResult(
-            name="agents_staleness",
-            status="warning",
-            message="Could not check AGENTS.md staleness",
-            details=str(e)
-        )
+    status, message, details = {
+        InstructionFileState.MISSING: (
+            "warning",
+            "AGENTS.md not found",
+            "Run 'ontos agents' to generate",
+        ),
+        InstructionFileState.UNCONNECTED: (
+            "success",
+            "AGENTS.md has no Ontos block; Ontos leaves it alone",
+            "Run 'ontos agents' to add the block. Your text stays as it is.",
+        ),
+        InstructionFileState.CURRENT: ("success", "AGENTS.md up to date", None),
+        InstructionFileState.OUTDATED: (
+            "warning",
+            "The Ontos block in AGENTS.md is stale. Run 'ontos agents' to update it.",
+            None,
+        ),
+        InstructionFileState.GENERATED: (
+            "warning",
+            "AGENTS.md is stale: an older Ontos generated it. "
+            "Run 'ontos agents' to convert it.",
+            None,
+        ),
+        InstructionFileState.DAMAGED: (
+            "warning",
+            "AGENTS.md is unreadable, or its Ontos block markers are incomplete or repeated",
+            "Repair or delete the markers, then run 'ontos agents'",
+        ),
+    }[inspect_instruction_file(root / "AGENTS.md")]
+    return CheckResult(
+        name="agents_staleness",
+        status=status,
+        message=message,
+        details=details,
+    )
 
 
 def check_environment_manifests(repo_root: Optional[Path] = None) -> CheckResult:

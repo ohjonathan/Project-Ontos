@@ -249,25 +249,3 @@ def test_migrate_convenience_scope_library_includes_internal(tmp_path: Path) -> 
     assert library_result.returncode == 0
     library_snapshot = json.loads((out_library / "snapshot.json").read_text(encoding="utf-8"))
     assert library_snapshot["summary"]["total_documents"] == 2
-
-
-def test_agents_scope_library_updates_doc_count(tmp_path: Path) -> None:
-    _init_repo(tmp_path)
-    _write_doc(tmp_path / "docs" / "a.md", "doc_a")
-    _write_doc(tmp_path / ".ontos-internal" / "b.md", "internal_b")
-
-    default_result = _run_ontos(tmp_path, "agents")
-    assert default_result.returncode == 0
-    default_agents = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
-
-    library_result = _run_ontos(tmp_path, "agents", "--force", "--scope", "library")
-    assert library_result.returncode == 0
-    library_agents = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
-
-    default_count = re.search(r"\| Doc Count \| (.+?) \|", default_agents)
-    library_count = re.search(r"\| Doc Count \| (.+?) \|", library_agents)
-
-    assert default_count
-    assert library_count
-    assert default_count.group(1) == "1"
-    assert library_count.group(1) == "2"

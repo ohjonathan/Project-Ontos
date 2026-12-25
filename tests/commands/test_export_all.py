@@ -52,7 +52,9 @@ def test_export_all_generates_three_artifacts(tmp_path: Path) -> None:
 
 def test_export_all_json_envelope_and_failures(tmp_path: Path) -> None:
     _init_project(tmp_path)
-    (tmp_path / "AGENTS.md").write_text("existing", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(
+        "<!-- ontos:start -->\nThe end marker is gone.\n", encoding="utf-8"
+    )
 
     result = _run_ontos(tmp_path, "--json", "export", "--all")
     assert result.returncode == 2
