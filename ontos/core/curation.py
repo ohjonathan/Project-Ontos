@@ -11,7 +11,7 @@ STDLIB ONLY: This module uses only Python standard library (3.9+).
 from dataclasses import dataclass
 from enum import IntEnum
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, Iterable, List, Optional, Tuple, Any
 import re
 
 
@@ -127,19 +127,61 @@ def generate_id_from_path(filepath: Path) -> str:
         >>> generate_id_from_path(Path("2025-01-01_session.md"))
         'doc_2025_01_01_session'
     """
-    # Remove extension
-    name = filepath.stem
-    
+    return _id_from_name(filepath.stem)
+
+
+def _id_from_name(name: str) -> str:
     # Convert to snake_case
     name = re.sub(r'[-\s]+', '_', name)
     name = re.sub(r'[^a-zA-Z0-9_]', '', name)
-    name = name.lower()
-    
+    # A document ID must start and end with a letter or digit
+    name = name.strip('_').lower()
+
     # Ensure valid identifier (not starting with digit)
     if name and name[0].isdigit():
         name = 'doc_' + name
-    
+
     return name or 'unnamed_doc'
+
+
+def generate_unique_ids(
+    paths: Iterable[Path], taken: Iterable[str] = ()
+) -> Dict[Path, str]:
+    """Generate a different ID for every path, none of them in ``taken``.
+
+    A file name that is not enough on its own gets as many folder names in
+    front as it takes: ``docs/api/index.md`` becomes ``api_index``.
+
+    Args:
+        paths: File paths relative to the project root.
+        taken: IDs already in use.
+    """
+    used = set(taken)
+    same_name: Dict[str, List[Path]] = {}
+    for path in sorted(paths):
+        same_name.setdefault(generate_id_from_path(path), []).append(path)
+
+    ids: Dict[Path, str] = {}
+    for name, group in same_name.items():
+        for depth in range(1, max(len(path.parts) for path in group) + 1):
+            candidates = [
+                _id_from_name('_'.join([*path.parts[:-1], path.stem][-depth:]))
+                for path in group
+            ]
+            if len(set(candidates)) == len(group) and used.isdisjoint(candidates):
+                break
+        else:
+            # Folder names do not tell them apart (a-b.md next to a_b.md).
+            candidates = []
+            for _ in group:
+                candidate, number = name, 1
+                while candidate in used or candidate in candidates:
+                    number += 1
+                    candidate = f'{name}_{number}'
+                candidates.append(candidate)
+        ids.update(zip(group, candidates))
+        used.update(candidates)
+    return ids
 
 
 def detect_curation_level(frontmatter: Dict[str, Any]) -> CurationLevel:
@@ -326,13 +368,15 @@ def get_curation_info(frontmatter: Dict[str, Any]) -> CurationInfo:
 
 def create_scaffold(
     filepath: Path,
-    content: Optional[str] = None
+    content: Optional[str] = None,
+    doc_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Create Level 0 scaffold frontmatter for a file.
     
     Args:
         filepath: Path to the file being scaffolded.
         content: Optional file content (read from disk if not provided).
+        doc_id: Document ID (generated from the file name if not provided).
         
     Returns:
         Frontmatter dictionary for Level 0 scaffold.
@@ -344,8 +388,8 @@ def create_scaffold(
     if content is None:
         content = filepath.read_text() if filepath.exists() else ""
     
-    # Generate ID from path
-    doc_id = generate_id_from_path(filepath)
+    if doc_id is None:
+        doc_id = generate_id_from_path(filepath)
     
     # Infer type
     doc_type = infer_type_from_path(filepath)

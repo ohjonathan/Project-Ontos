@@ -200,3 +200,33 @@ def test_loader_duplicate_detection_is_case_sensitive(tmp_path):
     assert "my_doc" in load_result.documents
     assert "MY_DOC" in load_result.documents
     assert len(load_result.duplicate_ids) == 0
+
+
+def test_same_file_name_without_ids_loads_both(tmp_path):
+    """Two index.md files are normal; only a written ID can be a duplicate."""
+    (tmp_path / ".ontos.toml").touch()
+    files = {
+        "docs/api/index.md": "# API\n",
+        "docs/guides/index.md": "---\ntitle: Guides\n---\n",
+        "docs/plan.md": "# Plan\n",
+        "docs/old/plan.md": "---\nid: plan\n---\n",
+    }
+    for name, content in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(content, encoding="utf-8")
+
+    result = load_documents(
+        [tmp_path / name for name in files], parse_frontmatter_content
+    )
+
+    loaded = {
+        doc_id: doc.filepath.relative_to(tmp_path).as_posix()
+        for doc_id, doc in result.documents.items()
+    }
+    assert loaded == {
+        "api_index": "docs/api/index.md",
+        "guides_index": "docs/guides/index.md",
+        "plan": "docs/old/plan.md",  # a written ID wins
+        "docs_plan": "docs/plan.md",
+    }
+    assert result.issues == []

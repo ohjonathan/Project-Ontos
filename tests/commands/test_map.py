@@ -290,21 +290,40 @@ def test_critical_paths_root_path_none():
     assert _format_critical_path("docs", None) == "`docs/`"
 
 
-def test_map_fails_on_duplicate_ids(tmp_path, monkeypatch):
-    """VUL-03: map command must fail (exit non-zero) when duplicate IDs exist."""
+def test_map_and_activate_write_what_loaded_and_list_the_rest(
+    tmp_path, monkeypatch, capsys
+):
+    from ontos.commands.activate import run_activation
+
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".ontos.toml").write_text("[project]\nname = 'test'\n")
-    docs_dir = tmp_path / "docs"
-    docs_dir.mkdir()
-    
-    # Create two different files with same ID
-    (docs_dir / "doc1.md").write_text("---\nid: same_id\ntype: atom\nstatus: active\n---\nDoc 1")
-    (docs_dir / "doc2.md").write_text("---\nid: same_id\ntype: atom\nstatus: active\n---\nDoc 2")
-    
-    # Run map
-    exit_code = map_command(MapOptions())
-    
-    assert exit_code != 0
+    (tmp_path / ".ontos.toml").touch()
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "a.md").write_text("---\nid: same_id\ntype: atom\nstatus: active\n---\n")
+    (docs / "b.md").write_text("---\nid: same_id\ntype: atom\nstatus: active\n---\n")
+    (docs / "c.md").write_text("---\ntitle: Setup: part 2\n---\n")
+    map_path = tmp_path / "Ontos_Context_Map.md"
+
+    assert map_command(MapOptions(json_output=True, quiet=True)) == 1
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["result"]["status"] == "incomplete"
+    assert payload["data"]["documents"] == 1
+    assert payload["data"]["errors"] == 2
+    written = map_path.read_text(encoding="utf-8")
+    assert "- `docs/b.md`: its ID 'same_id' is already used by docs/a.md\n" in written
+    assert "- `docs/c.md`: Invalid YAML frontmatter: " in written
+    assert "unicode string" not in written
+    assert str(tmp_path) not in written
+
+    exit_code, activation = run_activation(None, write_map=True)
+
+    assert exit_code == 0
+    assert [item["path"] for item in activation["skipped_files"]] == [
+        "docs/b.md",
+        "docs/c.md",
+    ]
+    assert map_path.read_text(encoding="utf-8") == written
 
 
 def test_map_json_outside_project_is_usage_error(tmp_path, monkeypatch, capsys):

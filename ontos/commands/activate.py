@@ -11,6 +11,7 @@ import ontos
 from ontos.commands.map import (
     GenerateMapOptions,
     _write_context_map_if_changed,
+    build_map_config,
     generate_context_map,
 )
 from ontos.core.config import (
@@ -156,19 +157,7 @@ def run_activation(
             issues=load_result.issues,
         )
 
-    gen_config = {
-        "project_name": project_root.name,
-        "scope": effective_scope.value,
-        "allowed_orphan_types": config.validation.allowed_orphan_types,
-        "allowed_orphan_paths": config.validation.allowed_orphan_paths,
-        "allowed_external_dependency_paths": (
-            config.validation.allowed_external_dependency_paths
-        ),
-        "project_root": str(project_root),
-        "docs_dir": str(config.paths.docs_dir),
-        "logs_dir": str(config.paths.logs_dir),
-        "is_contributor_mode": (project_root / ".ontos-internal").is_dir(),
-    }
+    gen_config = build_map_config(project_root, config, effective_scope, load_result)
     map_refreshed = False
     validation_errors = []
     validation_warnings = []
@@ -236,6 +225,10 @@ def run_activation(
         "files_scanned": len(doc_paths),
         "documents": len(docs),
         "loaded_ids": loaded_ids,
+        "skipped_files": [
+            {"path": path, "reason": reason}
+            for path, reason in gen_config["skipped_files"]
+        ],
         "diagnostics": [issue.to_dict(root=project_root) for issue in load_result.issues],
         "validation": {
             "errors": validation_errors,
@@ -298,6 +291,12 @@ def format_activation_output(payload: Dict[str, Any]) -> List[str]:
             f"validation_errors={summary.get('validation_errors', 0)}, "
             f"validation_warnings={summary.get('validation_warnings', 0)}"
         )
+    skipped = payload.get("skipped_files", [])
+    if skipped:
+        lines.append("Skipped files:")
+        lines.extend(f"  - {item['path']}: {item['reason']}" for item in skipped[:5])
+        if len(skipped) > 5:
+            lines.append(f"  - ... and {len(skipped) - 5} more, listed in the map")
     diagnostics = payload.get("diagnostics", [])
     enum_diagnostics = [
         _dict_to_issue(item) for item in diagnostics if item.get("code") == "invalid_enum"

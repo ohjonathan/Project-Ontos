@@ -167,6 +167,9 @@ def test_consolidate_warns_on_legacy_user_layout_fallbacks(tmp_path, monkeypatch
 
     # Legacy layouts present, new layouts absent.
     (project_root / "docs" / "archive").mkdir(parents=True)
+    (project_root / "docs" / "archive" / "2019-01-01-old.md").write_text(
+        "---\nid: log_old\ntype: log\n---\n", encoding="utf-8"
+    )
     (project_root / "docs" / "decision_history.md").write_text(
         "# Decision History\n\n"
         "## History Ledger\n\n"

@@ -171,6 +171,42 @@ def test_scaffold_keeps_the_existing_header(repo: Repo) -> None:
     assert body == SITE_DOC.split("---\n", 2)[2]
 
 
+def test_repeated_file_names_do_not_block_the_map(repo: Repo) -> None:
+    _init(repo)
+    repo.ontos("scaffold", "--apply")
+    repo.ontos("map")
+
+    context_map = repo.read("Ontos_Context_Map.md")
+    assert "docs/guides/index.md" in context_map
+    assert "docs/api/index.md" in context_map
+    assert repo.read("docs/README.md") == "# Docs\n"
+
+
+def test_untagged_files_with_the_same_name_do_not_block_the_map(repo: Repo) -> None:
+    _init(repo)
+    repo.ontos("map")
+
+    context_map = repo.read("Ontos_Context_Map.md")
+    assert "docs/guides/index.md" in context_map
+    assert "docs/api/index.md" in context_map
+
+
+def test_one_broken_header_does_not_hide_the_other_documents(repo: Repo) -> None:
+    broken = repo.write("docs/setup-2.md", BROKEN_DOC)
+    _init(repo)
+
+    # The finding still fails the command, but the healthy documents are used.
+    repo.ontos("scaffold", "--apply", expect=(1, 2))
+    output = repo.ontos("map", expect=(1,))
+
+    context_map = repo.read("Ontos_Context_Map.md")
+    assert "docs/plan.md" in context_map
+    assert "docs/setup-2.md" in context_map
+    assert "setup-2.md" in output
+    assert broken.read_bytes() == BROKEN_DOC.encode("utf-8")
+    assert "id: plan" in repo.read("docs/plan.md")
+
+
 def test_log_does_not_run_code_from_the_project(repo: Repo) -> None:
     _init(repo)
     repo.write(

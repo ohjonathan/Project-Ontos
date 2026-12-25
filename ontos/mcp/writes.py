@@ -44,7 +44,11 @@ from mcp.types import CallToolResult, TextContent
 
 from ontos.commands.log import _slugify as slugify_title
 from ontos.core.context import SessionContext
-from ontos.core.curation import create_scaffold, detect_curation_level
+from ontos.core.curation import (
+    create_scaffold,
+    detect_curation_level,
+    generate_unique_ids,
+)
 from ontos.core.errors import OntosInternalError, OntosUserError
 from ontos.core.frontmatter_edit import (
     add_header_fields,
@@ -445,9 +449,15 @@ def _scaffold_document_impl(
             code="E_INVALID_PATH",
         )
 
-    # ``create_scaffold`` infers the ID and type from the path and content.
-    # A header already in ``content`` keeps its own values.
-    fields = create_scaffold(resolved, content=content)
+    # ``create_scaffold`` infers the type from the path and content. A header
+    # already in ``content`` keeps its own values.
+    documents = cache.get_fresh_snapshot().documents
+    relative = resolved.relative_to(plan.workspace_root)
+    fields = create_scaffold(
+        resolved,
+        content=content,
+        doc_id=generate_unique_ids([relative], taken=documents)[relative],
+    )
     body = content if content else f"# {fields['id']}\n\nTODO: expand this scaffold.\n"
     try:
         document = add_header_fields(body, fields)
@@ -457,6 +467,12 @@ def _scaffold_document_impl(
             f"The header in content is not valid: {exc}",
             code="E_INVALID_CONTENT",
         ) from exc
+    if header["id"] in documents:
+        raise OntosUserError(
+            f"Another document already has the ID {header['id']}. "
+            "Give this one a different id.",
+            code="E_DUPLICATE_ID",
+        )
     if not document.endswith("\n"):
         document += "\n"
 

@@ -410,7 +410,9 @@ def _task_regenerate_map(ctx: MaintainContext) -> TaskResult:
     )
     if exit_code == 0:
         return _ok("Regenerated context map.")
-    return _fail(f"Context map regeneration failed (exit code {exit_code}).")
+    if exit_code == ExitCode.FINDINGS:
+        return _fail("Regenerated context map with errors; run `ontos map` to see them.")
+    return _fail(f"Context map regeneration failed (exit code {exit_code}).", internal=True)
 
 
 @register_maintain_task(

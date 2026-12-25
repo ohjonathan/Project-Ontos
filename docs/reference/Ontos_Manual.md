@@ -95,6 +95,11 @@ and end with an alphanumeric character and may contain letters, numbers,
 underscores, hyphens, and dots. Keep an ID stable after publication; use
 `ontos rename` when it must change.
 
+A document without an `id` goes by its file name. Files that share a name get
+folder names in front, so `docs/api/index.md` becomes `api_index`. That ID can
+change when files are added or moved; run `ontos scaffold --apply` to write it
+into the header and keep it.
+
 The core dependency hierarchy is:
 
 | Type | Rank | May depend on |
@@ -376,6 +381,8 @@ ontos map --scope library
 The map command scans the effective roots, excludes configured patterns and its
 own output path, parses documents through the canonical loader, builds the
 dependency graph, runs validation, and writes the configured context map.
+A file with a broken header, or with an ID that an earlier file already has, is
+left out and listed under "Skipped Files" in the map. The command then exits 1.
 `--no-cache` bypasses the document cache for debugging. `--obsidian` emits
 wikilink-compatible references.
 
@@ -424,7 +431,7 @@ ontos retrofit --obsidian --apply
 ```
 
 `scaffold` adds only the fields a header is missing; existing fields, comments
-and text stay as they are. It follows `[scanning].skip_patterns`, and leaves out
+and text stay as they are. A new ID is never one that another document has. It follows `[scanning].skip_patterns`, and leaves out
 README and template files unless you name them.
 
 Scaffold and retrofit are dry-run-first. Retrofit performs surgical updates to
@@ -875,7 +882,8 @@ ontos consolidate --dry-run --count 20
 | No Ontos project found | Change into the intended Git repository or run `ontos init` |
 | Malformed `.ontos.toml` | Fix the reported section/key/type; Ontos does not silently ignore malformed TOML |
 | Incompatible required version | Use a runtime satisfying `[ontos].required_version` |
-| Duplicate ID | Rename or remove the duplicate before mutation |
+| Duplicate ID | Change the `id` in one of the files; commands that edit documents refuse to run until then |
+| "Skipped Files" in the map | Fix the header of each file listed there, then run `ontos map` again |
 | Broken reference | Correct the ID or intentional external-file allowlist |
 | Orphan-only link-check exit 3 | Connect or allow the document, or intentionally use `--no-orphans` |
 | Context map missing frontmatter | Regenerate with `ontos map` |

@@ -192,6 +192,67 @@ def _log_date_sort_key(doc: Any) -> tuple:
     )
 
 
+def build_map_config(
+    project_root: Path,
+    config: Any,
+    scope: Any,
+    load_result: Any = None,
+) -> Dict[str, Any]:
+    """Build the settings ``generate_context_map`` needs for this project."""
+    return {
+        "project_name": project_root.name,
+        "scope": scope.value,
+        "allowed_orphan_types": config.validation.allowed_orphan_types,
+        "allowed_orphan_paths": config.validation.allowed_orphan_paths,
+        "allowed_external_dependency_paths": (
+            config.validation.allowed_external_dependency_paths
+        ),
+        "project_root": str(project_root),
+        "docs_dir": str(config.paths.docs_dir),
+        "logs_dir": str(config.paths.logs_dir),
+        "is_contributor_mode": (project_root / ".ontos-internal").is_dir(),
+        "skipped_files": skipped_files(load_result, project_root) if load_result else [],
+    }
+
+
+def skipped_files(load_result: Any, project_root: Path) -> List[Tuple[str, str]]:
+    """List the files that could not be loaded, as (path, reason)."""
+    root = project_root.resolve()
+    skipped = []
+    for issue in load_result.issues:
+        if issue.code == "duplicate_id":
+            kept = _format_rel_path(load_result.duplicate_ids[issue.doc_id][0], root)
+            reason = f"its ID '{issue.doc_id}' is already used by {kept}"
+        elif issue.code == "parse_error":
+            reason = " ".join(issue.message.split())
+            reason = reason.replace(f"Error parsing {issue.path.name}: ", "", 1)
+            reason = reason.split(' in "<unicode string>"')[0]
+        elif issue.code == "io_error":
+            # The system's message can contain an absolute path.
+            reason = "the file could not be read"
+        else:
+            continue
+        skipped.append((_format_rel_path(issue.path, root), reason))
+    return sorted(skipped)
+
+
+def _generate_skipped_section(skipped: List[Tuple[str, str]]) -> Optional[str]:
+    if not skipped:
+        return None
+    lines = [
+        "## Skipped Files",
+        "",
+        "These files are missing from this map until they are fixed:",
+        "",
+    ]
+    lines.extend(
+        f"- `{_sanitize_inline_code(path)}`: {reason}" for path, reason in skipped[:20]
+    )
+    if len(skipped) > 20:
+        lines.append(f"- ... and {len(skipped) - 20} more")
+    return "\n".join(lines)
+
+
 def generate_context_map(
     docs: Dict[str, DocumentData],
     config: Dict[str, Any],
@@ -259,6 +320,7 @@ def generate_context_map(
 
     sections = [
         _generate_header(config, document_count=len(docs)),
+        _generate_skipped_section(config.get("skipped_files", [])),
         _generate_tier1_summary(docs, config, options),
         "## Tier 2: Document Index",
         "",
@@ -1009,35 +1071,6 @@ def map_command(options: MapOptions) -> int:
                 if len(issues) > 3:
                     print(f"    ... and {len(issues) - 3} more (use --verbose for full list)")
 
-    if load_result.has_fatal_errors or load_result.duplicate_ids:
-        if options.json_output:
-            fatal_codes = {"duplicate_id", "parse_error", "io_error"}
-            fatal_issues = [
-                issue for issue in load_result.issues if issue.code in fatal_codes
-            ]
-            emit_command_success(
-                command="map",
-                exit_code=ExitCode.FINDINGS,
-                message="Context map generation blocked by document load findings",
-                data={
-                    "path": str(output_path),
-                    "documents": len(load_result.documents),
-                    "errors": len(fatal_issues),
-                    "warnings": len(load_result.issues) - len(fatal_issues),
-                    "issues": [
-                        issue.to_dict(root=project_root)
-                        for issue in load_result.issues
-                    ],
-                    "generator_version": ONTOS_VERSION,
-                },
-                result_status="incomplete",
-                result_kind="diagnostic",
-                diagnostic_counts={"load_issues": len(load_result.issues)},
-                diagnostic_basis="document_load",
-                diagnostics_complete=True,
-            )
-        return int(ExitCode.FINDINGS)
-
     # filter
     filters = parse_filter(options.filter_expr)
     docs = {
@@ -1046,21 +1079,8 @@ def map_command(options: MapOptions) -> int:
         if matches_filter(doc, filters)
     }
 
-    # Build config dict for generation
-    is_contributor_mode = (project_root / ".ontos-internal").is_dir()
-    gen_config = {
-        "project_name": project_root.name,
-        "scope": effective_scope.value,
-        "allowed_orphan_types": config.validation.allowed_orphan_types,
-        "allowed_orphan_paths": config.validation.allowed_orphan_paths,
-        "allowed_external_dependency_paths": (
-            config.validation.allowed_external_dependency_paths
-        ),
-        "project_root": str(project_root),
-        "docs_dir": str(config.paths.docs_dir),
-        "logs_dir": str(config.paths.logs_dir),
-        "is_contributor_mode": is_contributor_mode,
-    }
+    gen_config = build_map_config(project_root, config, effective_scope, load_result)
+    skipped = gen_config["skipped_files"]
 
     # Generate context map
     gen_options = GenerateMapOptions(
@@ -1101,7 +1121,7 @@ def map_command(options: MapOptions) -> int:
 
     # Determine exit code
     exit_code = 0
-    if result.errors:
+    if result.errors or skipped:
         exit_code = 1
     elif options.strict and result.warnings:
         exit_code = 3
@@ -1136,7 +1156,24 @@ def map_command(options: MapOptions) -> int:
             ),
             "generator_version": ONTOS_VERSION,
         }
-        if exit_code == 0:
+        if skipped:
+            payload["errors"] += len(skipped)
+            payload["result_status"] = "failing"
+            payload["issues"] = [
+                issue.to_dict(root=project_root) for issue in load_result.issues
+            ]
+            emit_command_success(
+                command="map",
+                exit_code=ExitCode.FINDINGS,
+                message=f"Context map generated without {len(skipped)} file(s)",
+                data=payload,
+                result_status="incomplete",
+                result_kind="diagnostic",
+                diagnostic_counts={"load_issues": len(load_result.issues)},
+                diagnostic_basis="document_load",
+                diagnostics_complete=True,
+            )
+        elif exit_code == 0:
             emit_command_success(
                 command="map",
                 exit_code=0,
@@ -1154,6 +1191,8 @@ def map_command(options: MapOptions) -> int:
     elif not options.quiet:
         print(f"Context map generated: {output_path}")
         print(f"  Documents: {len(docs)}")
+        if skipped:
+            print(f"  Skipped: {len(skipped)} (see Skipped Files in the map)")
         if result.errors:
             print(f"  Errors: {len(result.errors)}")
         if result.warnings:
