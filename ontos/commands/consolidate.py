@@ -258,7 +258,7 @@ def _run_consolidate_command(options: ConsolidateOptions) -> Tuple[int, str]:
         old_archive_path = docs_dir / "archive"
         if new_archive_path.exists():
             archive_logs_dir = new_archive_path
-        elif old_archive_path.exists():
+        elif any(old_archive_path.glob("*.md")):
             _warn_deprecated(
                 f"{docs_dir_setting}/archive/",
                 f"{docs_dir_setting}/archive/logs/",

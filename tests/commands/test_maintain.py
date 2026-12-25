@@ -736,3 +736,20 @@ def test_check_links_task_reports_unallowlisted_file_dependencies(tmp_path):
     assert result.metrics["unallowlisted_file_dependencies"] == 1
     assert "unallowlisted_file_deps=1" in result.message
     assert any("tools/real.py" in line for line in result.details)
+
+
+def test_maintain_after_init_has_no_deprecation_warnings(tmp_path, monkeypatch):
+    """`ontos init` creates docs/archive/, which is not a legacy layout."""
+    from ontos.commands.init import InitOptions, _run_init_command
+    from ontos.core import paths
+
+    (tmp_path / ".git").mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(paths, "_deprecation_warned", set())
+    _run_init_command(InitOptions(path=tmp_path, skip_hooks=True, no_scaffold=True))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = _task_consolidate_logs(_build_context(tmp_path, quiet=True))
+
+    assert result.status == "success"
