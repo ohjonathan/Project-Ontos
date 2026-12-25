@@ -40,6 +40,7 @@ STATUS_REPAIRS: Dict[str, str] = {
     "in-review": "active",
     "halted": "rejected",
     "failed": "rejected",
+    "in-progress": "in_progress",
 }
 
 

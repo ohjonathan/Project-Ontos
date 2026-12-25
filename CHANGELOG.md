@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 > For the full historical changelog with Ontos frontmatter (from v0.1.0), see [`Ontos_CHANGELOG.md`](Ontos_CHANGELOG.md).
 
+## [Unreleased]
+
+### Fixed
+
+- **Root files as dependencies (#176)** — `depends_on: [pyproject.toml]` and
+  other bare names of files in the project root now resolve like their `./`
+  spelling instead of being reported as broken links. If a bare name matches
+  two different files, the message names both. Some `broken_link` errors
+  become `external_file_dependency` or `out_of_scope_dependency` records, so
+  `doctor` and `activate` can exit with a different code than before.
+- **Nested archives stay out of the map (#181)** — a skip pattern such as the
+  default `archive/*` now covers the whole folder, not only the files directly
+  inside it. `docs/archive/logs/`, where `ontos consolidate` puts old logs, is
+  no longer scanned back in. Expect lower document counts if you have one.
+- **Hand-written `AGENTS.md` files are left alone (#173)** — `ontos maintain`
+  and `ontos map --sync-agents` only rewrite an `AGENTS.md` that Ontos
+  generated. Whether a generated file is stale is now decided by its content,
+  not by file times, so clones and worktrees agree.
+- **`status: in-progress`** — `ontos maintain --fix-frontmatter-enums` now
+  repairs it to `in_progress`.
+
 ## [5.0.2] - 2026-07-14
 
 Patch release hardening the exact-artifact gate against TestPyPI propagation
