@@ -186,6 +186,19 @@ class TestHookInstallation:
         assert "foreign hook" not in content
         assert "foreign hook" in (hooks_dir / "pre-commit.bak").read_text()
 
+    def test_an_ontos_hook_that_the_user_extended_is_saved(self, git_repo):
+        assert _run_init_command(InitOptions(path=git_repo, yes=True))[0] == 0
+        hook = git_repo / ".git" / "hooks" / "pre-push"
+        extended = hook.read_text() + "# my own step\n"
+        hook.write_text(extended)
+
+        assert _run_init_command(InitOptions(path=git_repo, yes=True, force=True))[0] == 0
+
+        assert "my own step" not in hook.read_text()
+        assert hook.with_name("pre-push.bak").read_text() == extended
+        # The hook that Ontos wrote itself needs no copy.
+        assert not hook.with_name("pre-commit.bak").exists()
+
 class TestHookConfirmation:
     """Tests for hook confirmation flow (v3.0.5 UX-1)."""
 

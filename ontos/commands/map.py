@@ -95,10 +95,10 @@ def _without_generated_timestamps(content: str) -> str:
 
 
 def outside_project_message(path: Path) -> str:
-    """Explain why Ontos does not write to a linked file elsewhere."""
+    """Explain why Ontos does not write to a path that a project redirects."""
     return (
-        f"{path} is a link to a file outside this project. Nothing was written. "
-        "Delete the link, then run the command again."
+        f"{path} leads outside this project or into .git. Nothing was written. "
+        "Remove the link or correct the setting, then run the command again."
     )
 
 
@@ -320,9 +320,12 @@ def generate_context_map(
     # ORDERING: TIERED must be checked first because it needs `config` for Tier 1 prose.
     # BASIC/RICH do an early return without config access.
     if options.compact == CompactMode.TIERED:
-        return _generate_tiered_compact_output(docs, config, options), result
+        content = _generate_tiered_compact_output(docs, config, options)
     elif options.compact != CompactMode.OFF:
-        return _generate_compact_output(docs, options.compact), result
+        content = _generate_compact_output(docs, options.compact)
+    if options.compact != CompactMode.OFF:
+        skipped = _generate_skipped_section(config.get("skipped_files", []))
+        return f"{content}\n\n{skipped}" if skipped else content, result
 
     # Generate context map with 3 tiers
     root_path = _get_root_path(config)

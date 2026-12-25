@@ -688,3 +688,43 @@ def test_consolidate_never_replaces_an_archived_log(tmp_path, monkeypatch, capsy
     assert second.read_text(encoding="utf-8") == content
     history = project_root / "docs" / "strategy" / "decision_history.md"
     assert second.name in history.read_text(encoding="utf-8")
+
+
+def test_consolidate_preview_gives_each_log_its_own_name(tmp_path, monkeypatch, capsys):
+    project_root = _write_user_project(tmp_path)
+    log_path = _write_log(project_root, 1)
+    twin = log_path.with_name(f"{log_path.stem}-2.md")
+    twin.write_text(
+        log_path.read_text(encoding="utf-8").replace("id: log_01", "id: log_01_b"),
+        encoding="utf-8",
+    )
+    archive = project_root / "docs" / "archive" / "logs"
+    archive.mkdir(parents=True)
+    (archive / log_path.name).write_text("Earlier.\n", encoding="utf-8")
+    monkeypatch.chdir(project_root)
+
+    consolidate_module._run_consolidate_command(
+        consolidate_module.ConsolidateOptions(by_age=True, days=0, all=True, dry_run=True)
+    )
+
+    shown = "".join(capsys.readouterr())
+    targets = [line for line in shown.splitlines() if "Would archive to" in line]
+    assert len(set(targets)) == 2
+
+
+def test_consolidate_preview_reports_a_history_it_cannot_extend(tmp_path, monkeypatch):
+    project_root = _write_user_project(tmp_path, history_content="# My notes\n")
+    _write_log(project_root, 1)
+    monkeypatch.chdir(project_root)
+    options = dict(by_age=True, days=0, all=True, quiet=True)
+
+    preview, message = consolidate_module._run_consolidate_command(
+        consolidate_module.ConsolidateOptions(dry_run=True, **options)
+    )
+    applied, _ = consolidate_module._run_consolidate_command(
+        consolidate_module.ConsolidateOptions(**options)
+    )
+
+    assert preview == applied == 5
+    assert "decision_history.md" in message
+    assert not (project_root / "docs" / "archive").exists()

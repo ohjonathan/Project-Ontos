@@ -291,11 +291,18 @@ def test_sync_agents_runs_only_for_an_outdated_block(tmp_path):
     assert agents_path.read_text(encoding="utf-8") == hand_written
 
     agents_path.write_text(
-        hand_written + "\n<!-- ontos:start -->\n## Ontos\nold\n<!-- ontos:end -->\n",
+        hand_written
+        + "\n<!-- ontos:start - Ontos rewrites this block. -->\nold\n<!-- ontos:end -->\n",
         encoding="utf-8",
     )
     assert _condition_agents_stale(ctx)[0] is True
     outdated = agents_path.read_text(encoding="utf-8")
+    agents_path.chmod(0o444)
+    for context in (ctx, _build_context(tmp_path)):
+        result = _task_sync_agents(context)
+        assert (result.status, result.changes) == ("warnings", [])
+        assert "read-only" in result.message
+    agents_path.chmod(0o644)
     assert _task_sync_agents(_build_context(tmp_path)).changes == ["AGENTS.md"]
     assert agents_path.read_text(encoding="utf-8") == outdated
     assert _task_sync_agents(ctx).status == "success"

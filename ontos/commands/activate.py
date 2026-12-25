@@ -155,7 +155,9 @@ def run_activation(
     load_result = load_documents(doc_paths, parse_frontmatter_content)
     docs = load_result.documents
 
-    if not docs and not output_path.exists():
+    gen_config = build_map_config(project_root, config, effective_scope, load_result)
+    has_map = output_path.exists() or (write_map and gen_config["skipped_files"])
+    if not docs and not has_map:
         return int(ExitCode.USAGE), _not_usable(
             "No Ontos documents loaded and no existing context map is available.",
             project_root=project_root,
@@ -163,7 +165,6 @@ def run_activation(
             issues=load_result.issues,
         )
 
-    gen_config = build_map_config(project_root, config, effective_scope, load_result)
     map_refreshed = False
     validation_errors = []
     validation_warnings = []

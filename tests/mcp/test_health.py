@@ -45,10 +45,11 @@ def test_usage_log_only_goes_to_a_jsonl_file(tmp_path, capsys):
     link.symlink_to(profile)
     cache = build_cache(root)
 
-    for path in (profile, link):
+    for path in (profile, link, root / ".git" / "usage.jsonl"):
         cache.config.mcp.usage_log_path = str(path)
         log_usage(cache, "health")
         log_usage(cache, "health")
 
     assert profile.read_text(encoding="utf-8") == "# mine\n"
-    assert capsys.readouterr().err.count("Usage is not logged") == 2
+    assert not (root / ".git").exists()
+    assert capsys.readouterr().err.count("Usage is not logged") == 3

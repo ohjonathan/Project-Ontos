@@ -744,7 +744,10 @@ def _task_sync_agents(ctx: MaintainContext) -> TaskResult:
         inspect_instruction_file,
     )
 
-    state = inspect_instruction_file(ctx.repo_root / "AGENTS.md")
+    agents_file = ctx.repo_root / "AGENTS.md"
+    state = inspect_instruction_file(agents_file)
+    if state is not InstructionFileState.DAMAGED and not os.access(agents_file, os.W_OK):
+        return _warn("AGENTS.md is out of date, but it is read-only.")
     # A damaged file is never changed, so report it the same way either time.
     if not ctx.options.changes_files and state is not InstructionFileState.DAMAGED:
         if state is InstructionFileState.GENERATED:

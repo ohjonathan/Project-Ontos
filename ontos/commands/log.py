@@ -371,7 +371,9 @@ def log_command(options: LogOptions) -> int:
     except (OSError, ValueError, RuntimeError) as exc:
         unsafe_path_failure = any(
             marker in str(exc).lower()
-            for marker in ("outside the workspace", "symlink", "reparse point")
+            for marker in (
+                "outside the workspace", "inside .git", "symlink", "reparse point"
+            )
         )
         if unsafe_path_failure:
             exit_code = ExitCode.USAGE

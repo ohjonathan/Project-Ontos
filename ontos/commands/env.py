@@ -576,7 +576,7 @@ def _run_env_command(options: EnvOptions) -> Tuple[int, str]:
 
         if not is_inside(env_md, workspace):
             return 2, (
-                f"Error: {env_md} is a link to a file outside this project. "
+                f"Error: {env_md} leads outside this project or into .git. "
                 "Nothing was written."
             )
 

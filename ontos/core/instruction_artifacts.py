@@ -20,12 +20,13 @@ from uuid import uuid4
 from ontos.core import old_instruction_files
 from ontos.core.backup import back_up
 from ontos.core.instruction_protocol import BLOCK_END, INSTRUCTION_BLOCK
+from ontos.core.paths import is_inside
 
 _BLOCK_START_RE = re.compile(r"(?m)^<!-- ontos:start\b[^\r\n]*-->(?=[ \t]*\r?$)")
 _BLOCK_END_RE = re.compile(rf"(?m)^{re.escape(BLOCK_END)}(?=[ \t]*\r?$)")
-# Every version of the block has this heading. It tells the block apart from a
+# Ontos writes this inside its start marker. It tells the block apart from a
 # pair of markers that the user wrote as an example.
-_BLOCK_HEADING_RE = re.compile(r"(?m)^## Ontos[ \t]*\r?$")
+_BLOCK_NOTICE = "Ontos rewrites this block"
 
 
 class InstructionFileState(Enum):
@@ -233,8 +234,11 @@ def _update_all(
     worst = 0
     for path, title in targets:
         if repo_root is not None:
-            if not path.resolve().is_relative_to(repo_root.resolve()):
-                return 2, f"Error: Output path must be within repository root ({repo_root})"
+            if not is_inside(path, repo_root):
+                return 2, (
+                    f"Error: {path} must be within repository root ({repo_root}) "
+                    "and outside .git"
+                )
         try:
             code, message = update_instruction_file(path, title=title, connect=connect)
         except OSError as exc:
@@ -272,7 +276,7 @@ def _find_blocks(text: str) -> Tuple[List[Tuple[int, int]], bool]:
         elif opened is None:
             has_loose_marker = True
         else:
-            if _BLOCK_HEADING_RE.search(text, opened.end(), marker.start()):
+            if _BLOCK_NOTICE in opened.group():
                 blocks.append((opened.start(), marker.end()))
             opened = None
     return blocks, has_loose_marker or opened is not None

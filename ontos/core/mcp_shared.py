@@ -409,17 +409,23 @@ def resolve_executable(command: str) -> Optional[str]:
 
 
 def probe_mcp_initialize(command: str, args: List[str], *, timeout: int = 15) -> MCPProbeResult:
-    """Probe the configured command with one MCP initialize request."""
+    """Probe the configured command with one MCP initialize request.
+
+    It runs in an empty folder: ``python -m ontos`` would otherwise run an
+    ``ontos.py`` from the project that is being checked.
+    """
     payload = json.dumps(INITIALIZE_REQUEST) + "\n"
 
     try:
-        result = subprocess.run(
-            [command, *args],
-            input=payload,
-            text=True,
-            capture_output=True,
-            timeout=timeout,
-        )
+        with tempfile.TemporaryDirectory() as empty_folder:
+            result = subprocess.run(
+                [command, *args],
+                input=payload,
+                text=True,
+                capture_output=True,
+                timeout=timeout,
+                cwd=empty_folder,
+            )
     except FileNotFoundError as exc:
         return MCPProbeResult(ok=False, message="initialize probe failed", details=str(exc))
     except subprocess.TimeoutExpired as exc:

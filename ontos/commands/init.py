@@ -4,7 +4,9 @@ from pathlib import Path
 from typing import Optional, Tuple
 import sys
 
+from ontos.commands.map import outside_project_message
 from ontos.core.config import default_config, ConfigError
+from ontos.core.paths import is_inside
 from ontos.io.config import save_project_config, config_exists
 
 # Explicit marker for hook detection
@@ -225,6 +227,22 @@ def _run_init_command(options: InitOptions) -> Tuple[int, str]:
     if config_path.exists() and not options.force:
         return 0, "Already initialized. Use --force to reinitialize."
 
+    # A project can contain links, so check where each path really is.
+    config = default_config()
+    dirs = [
+        config.paths.docs_dir,
+        config.paths.logs_dir,
+        f"{config.paths.docs_dir}/kernel",
+        f"{config.paths.docs_dir}/strategy",
+        f"{config.paths.docs_dir}/product",
+        f"{config.paths.docs_dir}/atom",
+        f"{config.paths.docs_dir}/reference",
+        f"{config.paths.docs_dir}/archive",
+    ]
+    for name in (config_path.name, config.paths.context_map, *dirs):
+        if not is_inside(project_root / name, project_root):
+            return 2, outside_project_message(project_root / name)
+
     # 2. Check for git repository (handle worktrees)
     git_check = _check_git_repo(project_root)
     if git_check is not None:
@@ -240,7 +258,6 @@ def _run_init_command(options: InitOptions) -> Tuple[int, str]:
 
     try:
         # 4. Create default config
-        config = default_config()
         if config_path.exists():
             _back_up(config_path, options)
         else:
@@ -248,16 +265,6 @@ def _run_init_command(options: InitOptions) -> Tuple[int, str]:
         save_project_config(config, config_path)
 
         # 5. Create directory structure (full type hierarchy)
-        dirs = [
-            config.paths.docs_dir,
-            config.paths.logs_dir,
-            f"{config.paths.docs_dir}/kernel",
-            f"{config.paths.docs_dir}/strategy",
-            f"{config.paths.docs_dir}/product",
-            f"{config.paths.docs_dir}/atom",
-            f"{config.paths.docs_dir}/reference",
-            f"{config.paths.docs_dir}/archive",
-        ]
         for d in dirs:
             p = project_root / d
             if not p.exists():
@@ -458,9 +465,11 @@ def _install_hooks(root: Path, options: InitOptions) -> int:
         hook_path = hooks_dir / hook
         try:
             if hook_path.exists():
-                if _is_ontos_hook(hook_path):
+                if hook_path.read_text(
+                    encoding="utf-8", errors="replace"
+                ) == _shim_text(hook):
                     _write_shim_hook(hook_path, hook)
-                elif options.force:
+                elif options.force or _is_ontos_hook(hook_path):
                     _back_up(hook_path, options)
                     _write_shim_hook(hook_path, hook)
                 else:
@@ -505,19 +514,16 @@ def _is_ontos_hook(path: Path) -> bool:
         return False
 
 
-def _write_shim_hook(path: Path, hook_type: str) -> None:
+def _shim_text(hook_type: str) -> str:
     """
-    Write minimal shim hook with marker.
+    Return the minimal shim hook with marker.
     
     Per Spec v1.1 Section 4.6: Python-based shim hooks with 3-method fallback:
     1. PATH lookup (preferred)
     2. sys.executable -m ontos
     3. Graceful degradation (allow operation, warn)
     """
-    import os
-    import stat
-    
-    shim = f'''#!/usr/bin/env python3
+    return f'''#!/usr/bin/env python3
 {ONTOS_HOOK_MARKER}
 """Ontos {hook_type} hook. Delegates to ontos CLI."""
 import subprocess
@@ -546,7 +552,13 @@ def run_hook():
 if __name__ == "__main__":
     sys.exit(run_hook())
 '''
-    path.write_text(shim, encoding='utf-8')
+
+
+def _write_shim_hook(path: Path, hook_type: str) -> None:
+    import os
+    import stat
+
+    path.write_text(_shim_text(hook_type), encoding='utf-8')
 
     # Set executable permission (no-op on Windows, required on Unix)
     if os.name != 'nt':  # Not Windows

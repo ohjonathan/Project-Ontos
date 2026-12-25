@@ -20,7 +20,8 @@ def test_map_sync_agents_updates_the_ontos_block(tmp_path, monkeypatch):
     (tmp_path / ".git").mkdir()
     agents_path = tmp_path / "AGENTS.md"
     agents_path.write_text(
-        "Mine.\n\n<!-- ontos:start -->\n## Ontos\nold\n<!-- ontos:end -->\n\nAlso mine.\n"
+        "Mine.\n\n<!-- ontos:start - Ontos rewrites this block. -->\nold\n"
+        "<!-- ontos:end -->\n\nAlso mine.\n"
     )
 
     map_command(MapOptions(sync_agents=True))

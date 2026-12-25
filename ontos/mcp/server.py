@@ -18,6 +18,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, Tool as MCPTool, ToolAnnotations
 
 from ontos.core.errors import OntosInternalError, OntosUserError
+from ontos.core.paths import is_git_internal
 from ontos.io.config import load_project_config
 from ontos.io.snapshot import create_snapshot
 from ontos.mcp._types import PortfolioIndexLike
@@ -1052,12 +1053,13 @@ def _log_usage(cache: SnapshotCache, tool_name: str) -> None:
     raw_path = cache.config.mcp.usage_log_path or DEFAULT_USAGE_LOG_PATH
     usage_path = Path(raw_path).expanduser()
     # The path comes from the project, which may be someone else's.
-    if usage_path.resolve().suffix != ".jsonl":
+    target = usage_path.resolve()
+    if target.suffix != ".jsonl" or is_git_internal(target):
         if raw_path not in _REFUSED_USAGE_LOGS:
             _REFUSED_USAGE_LOGS.add(raw_path)
             print(
                 f"[ontos-mcp] Usage is not logged: usage_log_path must name a "
-                f".jsonl file, not {raw_path}",
+                f".jsonl file outside .git, not {raw_path}",
                 file=sys.stderr,
             )
         return

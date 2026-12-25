@@ -18,6 +18,7 @@ from ontos.core.instruction_artifacts import (
 )
 from ontos.core.instruction_protocol import BLOCK_END, INSTRUCTION_BLOCK
 
+OLD_START = "<!-- ontos:start - Ontos rewrites this block. Older wording. -->"
 HAND_WRITTEN = "# House rules\n\n- Run `make check` before every commit.\n"
 
 # Shortened output of `ontos agents` from v5.0.2.
@@ -141,7 +142,7 @@ def test_a_background_sync_never_connects_a_file(tmp_path):
 def test_only_an_outdated_block_is_replaced(tmp_path, newline):
     before = "# Mine\n\nBefore.\n\n"
     after = "\n\nAfter.\n## Session End\nMy own rule.\n"
-    old_block = f"<!-- ontos:start - older wording -->\n## Ontos\nOld text\n{BLOCK_END}"
+    old_block = f"{OLD_START}\n## Heading the user changed\nOld text\n{BLOCK_END}"
     path = _write(
         tmp_path / "AGENTS.md", (before + old_block + after).replace("\n", newline)
     )
@@ -285,10 +286,11 @@ def test_all_formats_reports_the_worst_result(tmp_path):
     assert (tmp_path / ".cursorrules").exists()
 
 
-def test_markers_in_an_example_are_the_users_text(tmp_path):
+@pytest.mark.parametrize("example", ["...", "## Ontos\nRun `ontos activate`."])
+def test_markers_in_an_example_are_the_users_text(tmp_path, example):
     text = (
         "# Mine\n\nOntos writes a block like this:\n\n```md\n"
-        f"<!-- ontos:start -->\n...\n{BLOCK_END}\n```\n"
+        f"<!-- ontos:start -->\n{example}\n{BLOCK_END}\n```\n"
     )
     path = _write(tmp_path / "AGENTS.md", text)
     assert inspect_instruction_file(path) is InstructionFileState.UNCONNECTED
