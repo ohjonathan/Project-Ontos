@@ -66,3 +66,37 @@ def is_workspace_clean(
     if dirty:
         return False, "working tree has uncommitted or untracked changes"
     return True, None
+
+
+def find_hooks_folder(root: Path, *, timeout: float = 5.0) -> Tuple[Path, bool]:
+    """Return the folder that Git runs hooks from, and whether it is a custom one.
+
+    ``core.hooksPath`` sets a custom folder. It belongs to the user or to another
+    tool, and other repositories may use it too.
+    """
+    default = root / ".git" / "hooks"
+    try:
+        result = subprocess.run(
+            [
+                "git",
+                "rev-parse",
+                "--show-toplevel",
+                "--git-common-dir",
+                "--git-path",
+                "hooks",
+            ],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return default, False
+    lines = result.stdout.splitlines()
+    if result.returncode != 0 or len(lines) != 3:
+        return default, False
+    top, common, hooks = (root / line for line in lines)
+    if top.resolve() != root.resolve():
+        return default, False
+    return hooks, hooks.resolve() != (common / "hooks").resolve()

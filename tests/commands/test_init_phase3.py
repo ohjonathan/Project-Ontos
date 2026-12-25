@@ -186,6 +186,62 @@ class TestHookInstallation:
         assert "foreign hook" not in content
         assert "foreign hook" in (hooks_dir / "pre-commit.bak").read_text()
 
+    @pytest.mark.parametrize("target", ["shared", "missing"])
+    def test_the_file_behind_a_linked_hook_is_left_alone(
+        self, git_repo, tmp_path, target
+    ):
+        script = tmp_path / "outside" / target
+        script.parent.mkdir()
+        if target == "shared":
+            script.write_text("#!/bin/sh\nour checks\n")
+        hook = git_repo / ".git" / "hooks" / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.symlink_to(script)
+
+        assert _run_init_command(InitOptions(path=git_repo, yes=True))[0] == 3
+        assert hook.is_symlink()
+
+        assert _run_init_command(InitOptions(path=git_repo, yes=True, force=True))[0] == 0
+        assert _is_ontos_hook(hook) and not hook.is_symlink()
+        if target == "shared":
+            assert script.read_text() == "#!/bin/sh\nour checks\n"
+            assert "our checks" in hook.with_name("pre-commit.bak").read_text()
+        else:
+            assert not script.exists()
+
+    def test_a_custom_hooks_folder_is_left_alone(self, tmp_path, monkeypatch, capsys):
+        from ontos.commands.doctor import check_git_hooks
+
+        root = tmp_path / "repo"
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        subprocess.run(
+            ["git", "config", "core.hooksPath", ".githooks"], cwd=root, check=True
+        )
+
+        assert _run_init_command(InitOptions(path=root, yes=True))[0] == 3
+
+        assert "core.hooksPath" in capsys.readouterr().err
+        assert not (root / ".githooks").exists()
+        assert not (root / ".git" / "hooks" / "pre-commit").exists()
+        advice = check_git_hooks(repo_root=root).details
+        assert "ontos hook pre-commit" in advice and "init --force" not in advice
+
+    def test_hooks_of_a_linked_worktree_go_to_the_shared_folder(self, tmp_path):
+        main, linked = tmp_path / "main", tmp_path / "linked"
+        git = ["git", "-c", "user.name=T", "-c", "user.email=t@example.test"]
+        subprocess.run(["git", "init", "-q", str(main)], check=True)
+        subprocess.run(
+            [*git, "commit", "-q", "--allow-empty", "-m", "x"], cwd=main, check=True
+        )
+        subprocess.run(
+            ["git", "worktree", "add", "-q", str(linked)],
+            cwd=main, check=True, capture_output=True,
+        )
+
+        assert _run_init_command(InitOptions(path=linked, yes=True))[0] == 0
+
+        assert _is_ontos_hook(main / ".git" / "hooks" / "pre-commit")
+
     def test_an_ontos_hook_that_the_user_extended_is_saved(self, git_repo):
         assert _run_init_command(InitOptions(path=git_repo, yes=True))[0] == 0
         hook = git_repo / ".git" / "hooks" / "pre-push"

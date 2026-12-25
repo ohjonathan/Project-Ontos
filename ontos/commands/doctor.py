@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, List, Optional, Tuple
 
 from ontos.core.errors import OntosUserError
+from ontos.core.git import find_hooks_folder
 from ontos.core.paths import resolve_project_root
 from ontos.ui.json_output import ExitCode
 from ontos.ui.output import OutputHandler
@@ -167,17 +168,7 @@ def check_git_hooks(repo_root: Optional[Path] = None) -> CheckResult:
         )
 
     # Check for hook files
-    hook_path_result = subprocess.run(
-        ["git", "rev-parse", "--git-path", "hooks"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
-    hooks_raw = hook_path_result.stdout.strip() if hook_path_result.returncode == 0 else ".git/hooks"
-    hooks_dir = Path(hooks_raw)
-    if not hooks_dir.is_absolute():
-        hooks_dir = root / hooks_dir
+    hooks_dir, custom = find_hooks_folder(root)
     pre_push = hooks_dir / "pre-push"
     pre_commit = hooks_dir / "pre-commit"
 
@@ -192,7 +183,12 @@ def check_git_hooks(repo_root: Optional[Path] = None) -> CheckResult:
             name="git_hooks",
             status="warning",
             message=f"Hooks missing: {', '.join(missing)}",
-            details="Run 'ontos init --force' to install hooks"
+            details=(
+                f"Git runs hooks from {hooks_dir} (core.hooksPath). Call 'ontos hook "
+                "pre-commit' and 'ontos hook pre-push' from your hooks there"
+                if custom
+                else "Run 'ontos init --force' to install hooks"
+            ),
         )
 
     # Check if hooks are Ontos-managed (lenient for reporting)

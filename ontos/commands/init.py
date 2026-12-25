@@ -6,6 +6,7 @@ import sys
 
 from ontos.commands.map import outside_project_message
 from ontos.core.config import default_config, ConfigError
+from ontos.core.git import find_hooks_folder
 from ontos.core.paths import is_inside
 from ontos.io.config import save_project_config, config_exists
 
@@ -218,7 +219,7 @@ def _run_init_command(options: InitOptions) -> Tuple[int, str]:
         0: Success
         1: Already initialized (use --force)
         2: Not a git repository
-        3: Hooks skipped due to existing non-Ontos hooks
+        3: Hooks not installed: there are others, or core.hooksPath is set
     """
     project_root = options.path or Path.cwd()
 
@@ -421,39 +422,24 @@ def _generate_agents_file(root: Path, *, quiet: bool = False) -> None:
             print(f"Warning: Could not generate AGENTS.md: {e}", file=sys.stderr)
 
 
-def _get_hooks_dir(root: Path) -> Path:
-    """Get the hooks directory for a git repository (handles worktrees)."""
-    git_path = root / ".git"
-
-    if git_path.is_file():
-        # Worktree: .git is a file containing "gitdir: /path/to/..."
-        content = git_path.read_text().strip()
-        if content.startswith("gitdir:"):
-            actual_git = Path(content[7:].strip())
-            if "worktrees" in actual_git.parts:
-                main_git = actual_git.parent.parent
-                hooks_dir = main_git / "hooks"
-            else:
-                hooks_dir = actual_git / "hooks"
-        else:
-            hooks_dir = root / ".git" / "hooks"
-    else:
-        hooks_dir = root / ".git" / "hooks"
-
-    # Create hooks directory if missing
-    hooks_dir.mkdir(parents=True, exist_ok=True)
-
-    return hooks_dir
-
-
 def _install_hooks(root: Path, options: InitOptions) -> int:
     """Install git hooks with collision safety."""
     if options.skip_hooks:
         return 0
 
+    hooks_dir, custom = find_hooks_folder(root)
+    if custom:
+        if not options.json_output:
+            print(
+                f"Warning: Git runs hooks from {hooks_dir} (core.hooksPath), which "
+                "Ontos leaves alone. To use its hooks, call 'ontos hook pre-commit' "
+                "and 'ontos hook pre-push' from yours.",
+                file=sys.stderr,
+            )
+        return 3
     try:
-        hooks_dir = _get_hooks_dir(root)
-    except Exception as e:
+        hooks_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
         if not options.json_output:
             print(f"Warning: Could not access hooks directory: {e}", file=sys.stderr)
         return 3
@@ -464,13 +450,19 @@ def _install_hooks(root: Path, options: InitOptions) -> int:
     for hook in hooks:
         hook_path = hooks_dir / hook
         try:
-            if hook_path.exists():
-                if hook_path.read_text(
-                    encoding="utf-8", errors="replace"
-                ) == _shim_text(hook):
+            is_link = hook_path.is_symlink()
+            if hook_path.exists() and hook_path.read_text(
+                encoding="utf-8", errors="replace"
+            ) == _shim_text(hook):
+                if not is_link:
                     _write_shim_hook(hook_path, hook)
-                elif options.force or _is_ontos_hook(hook_path):
-                    _back_up(hook_path, options)
+            elif is_link or hook_path.exists():
+                # The file behind a link is not ours to change.
+                if options.force or (_is_ontos_hook(hook_path) and not is_link):
+                    if hook_path.exists():
+                        _back_up(hook_path, options)
+                    if is_link:
+                        hook_path.unlink()
                     _write_shim_hook(hook_path, hook)
                 else:
                     skipped.append(hook)
