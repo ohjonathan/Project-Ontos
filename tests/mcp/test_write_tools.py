@@ -917,3 +917,39 @@ def test_write_tools_use_the_config_as_it_is_now(tmp_path):
 
     config.write_text("not toml", encoding="utf-8")
     assert _error_code(_call(server, "scaffold_document", scaffold)) == "E_CONFIG_ERROR"
+
+
+def test_scaffold_does_not_reuse_an_id_from_another_scope(tmp_path):
+    from ontos.mcp import writes as write_impl
+
+    root = create_workspace(tmp_path)
+    internal = root / ".ontos-internal" / "foo.md"
+    internal.parent.mkdir()
+    internal.write_text("---\nid: foo\ntype: atom\n---\n", encoding="utf-8")
+    cache = build_cache(root)
+
+    def scaffold(path, content=""):
+        return write_impl.scaffold_document(
+            cache, portfolio_index=None, read_only=False, path=path, content=content
+        )
+
+    assert scaffold("docs/foo.md").structuredContent["id"] == "docs_foo"
+    refused = scaffold("docs/other.md", "---\nid: foo\n---\n# Other\n")
+    assert refused.structuredContent["error"]["error_code"] == "E_DUPLICATE_ID"
+
+
+def test_scaffold_refuses_a_name_that_ontos_never_reads(tmp_path):
+    from ontos.mcp import writes as write_impl
+
+    root = create_workspace(tmp_path)
+
+    result = write_impl.scaffold_document(
+        build_cache(root),
+        portfolio_index=None,
+        read_only=False,
+        path="docs/.notes.md",
+        content="",
+    )
+
+    assert result.structuredContent["error"]["error_code"] == "E_INVALID_PATH"
+    assert not (root / "docs" / ".notes.md").exists()

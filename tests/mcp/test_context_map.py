@@ -98,13 +98,14 @@ def test_context_map_honors_snapshot_dependency_depth(
     assert len(map_depth) == expected_depth_warnings
 
 
-def test_context_map_lists_the_files_it_left_out(tmp_path):
+@pytest.mark.parametrize("compact", ["full", "tiered", "basic", "rich"])
+def test_context_map_lists_the_files_it_left_out(tmp_path, compact):
     root = create_workspace(tmp_path)
     (root / "docs/broken.md").write_text(
         "---\ntitle: Setup: part 2\n---\n", encoding="utf-8"
     )
 
-    markdown = tools.context_map(build_cache(root), compact="full")["markdown"]
+    markdown = tools.context_map(build_cache(root), compact=compact)["markdown"]
 
     assert "## Skipped Files" in markdown
     assert "docs/broken.md" in markdown

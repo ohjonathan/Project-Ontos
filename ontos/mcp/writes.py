@@ -43,7 +43,6 @@ from typing import Any, Callable, Dict, List, Optional
 from mcp.types import CallToolResult, TextContent
 
 from ontos.commands.log import _slugify as slugify_title
-from ontos.core.config import OntosConfig
 from ontos.core.context import SessionContext
 from ontos.core.curation import (
     create_scaffold,
@@ -64,12 +63,11 @@ from ontos.core.locking import (
 )
 from ontos.core.paths import is_git_internal, is_inside
 from ontos.core.schema import serialize_frontmatter, validate_document_id
-from ontos.io.config import load_project_config
 from ontos.io.files import matches_skip_pattern
-from ontos.io.scan_scope import ScanScope, build_scope_roots
+from ontos.io.scan_scope import ScanScope, build_scope_roots, load_all_documents
 from ontos.io.yaml import parse_frontmatter_content
 from ontos.mcp._validation import resolve_workspace_slug, validate_workspace_id
-from ontos.mcp.cache import SnapshotCache
+from ontos.mcp.cache import SnapshotCache, current_config
 from ontos.mcp.locking import WorkspaceLockGuard, workspace_lock
 from ontos.mcp.schemas import (
     ToolErrorTextItem,
@@ -462,7 +460,14 @@ def _scaffold_document_impl(
             code="E_FILE_EXISTS",
         )
 
-    config = _current_config(plan.workspace_root)
+    if resolved.name.startswith("."):
+        raise OntosUserError(
+            f"{path} is a hidden file, so Ontos would never read it. "
+            "Choose another name.",
+            code="E_INVALID_PATH",
+        )
+
+    config = current_config(plan.workspace_root)
     scan_roots = [
         root.resolve()
         for root in build_scope_roots(plan.workspace_root, config, ScanScope.LIBRARY)
@@ -482,7 +487,10 @@ def _scaffold_document_impl(
 
     # ``create_scaffold`` infers the type from the path and content. A header
     # already in ``content`` keeps its own values.
-    documents = cache.get_fresh_snapshot().documents
+    documents = {
+        **load_all_documents(plan.workspace_root, config),
+        **cache.get_fresh_snapshot().documents,
+    }
     relative = resolved.relative_to(plan.workspace_root)
     fields = create_scaffold(
         resolved,
@@ -544,7 +552,7 @@ def _log_session_impl(
 
     title_slug = slugify_title(str(title))  # addendum A2 — title slugifier
     date_str = datetime.now().strftime("%Y-%m-%d")
-    logs_dir_raw = _current_config(plan.workspace_root).paths.logs_dir or "docs/logs"
+    logs_dir_raw = current_config(plan.workspace_root).paths.logs_dir or "docs/logs"
     logs_dir = Path(logs_dir_raw)
     if not logs_dir.is_absolute():
         logs_dir = plan.workspace_root / logs_dir
@@ -735,11 +743,3 @@ def _resolve_inside_workspace(workspace_root: Path, raw_path: str) -> Path:
     if is_git_internal(resolved.relative_to(ws_resolved)):
         raise OntosUserError("Path must not be inside .git.", code="E_INVALID_PATH")
     return resolved
-
-
-def _current_config(workspace_root: Path) -> OntosConfig:
-    """Read the config again: it may have changed since the server started."""
-    try:
-        return load_project_config(repo_root=workspace_root)
-    except Exception as exc:
-        raise OntosUserError(f"Config error: {exc}", code="E_CONFIG_ERROR") from exc

@@ -7,6 +7,8 @@ subtree — including the nested ``docs/archive/logs/`` layout that
 
 from pathlib import Path
 
+import pytest
+
 from ontos.core.config import default_config
 from ontos.io.files import scan_documents
 from ontos.io.scan_scope import ScanScope, collect_scoped_documents
@@ -130,13 +132,13 @@ class TestArchiveSubtreeExclusion:
 
 
 class TestConfiguredFolders:
-    def test_documents_kept_inside_an_archive_folder_are_read(self, tmp_path):
-        (tmp_path / "archive" / "handbook").mkdir(parents=True)
+    @pytest.mark.parametrize("folder", ["archive", "archive/handbook"])
+    def test_documents_kept_inside_an_archive_folder_are_read(self, tmp_path, folder):
         config = default_config()
-        config.paths.docs_dir = "archive/handbook"
-        _touch(tmp_path, "archive/handbook/keep.md")
-        _touch(tmp_path, "archive/handbook/guides/keep.md")
-        _touch(tmp_path, "archive/handbook/archive/logs/old.md")
+        config.paths.docs_dir = folder
+        _touch(tmp_path, f"{folder}/keep.md")
+        _touch(tmp_path, f"{folder}/guides/keep.md")
+        _touch(tmp_path, f"{folder}/archive/logs/old.md")
 
         found = collect_scoped_documents(
             tmp_path,
@@ -145,7 +147,7 @@ class TestConfiguredFolders:
             base_skip_patterns=config.scanning.skip_patterns,
         )
 
-        root = (tmp_path / "archive" / "handbook").resolve()
+        root = (tmp_path / folder).resolve()
         assert [p.relative_to(root).as_posix() for p in found] == [
             "guides/keep.md",
             "keep.md",

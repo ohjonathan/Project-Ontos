@@ -216,21 +216,29 @@ def _scaffold_file_with_failure(
 
 def _choose_ids(root: Path, untagged: List[Path]) -> Dict[Path, str]:
     """Choose an ID for every file that no other document in the project has."""
-    documents = load_all_documents(root, load_project_config(repo_root=root))
+    config = load_project_config(repo_root=root)
+    everything = load_all_documents(root, config)
+    shown = load_all_documents(
+        root, config, resolve_scan_scope(None, config.scanning.default_scope)
+    )
     pending = set(untagged)
-    # Other documents may already refer to the ID that a file has without a
-    # header, so it stays unless its spelling is not one Ontos generates.
-    ids = {
-        doc.filepath: doc_id
-        for doc_id, doc in documents.items()
-        if doc.filepath in pending and is_generated_id(doc_id)
-    }
+    used = {doc_id for doc_id, doc in everything.items() if "id" in doc.frontmatter}
+    # Other documents may already refer to the ID that the map shows for a file
+    # without a header, so it stays unless a header has it, or its spelling is
+    # not one Ontos generates.
+    ids = {}
+    for doc_id, doc in [*shown.items(), *everything.items()]:
+        path = doc.filepath
+        if path in pending and path not in ids and doc_id not in used:
+            if is_generated_id(doc_id):
+                ids[path] = doc_id
+                used.add(doc_id)
     relative = {
         path: path.relative_to(root) if path.is_relative_to(root) else path
         for path in untagged
         if path not in ids
     }
-    new_ids = generate_unique_ids(relative.values(), taken=documents)
+    new_ids = generate_unique_ids(relative.values(), taken={*everything, *used})
     ids.update((path, new_ids[relative[path]]) for path in relative)
     return ids
 

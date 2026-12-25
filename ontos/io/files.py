@@ -170,9 +170,8 @@ def matches_skip_pattern(
     if path.is_relative_to(scan_root):
         root_width = len(rel_parts) - len(path.relative_to(scan_root).parts)
     return any(
-        # Check against the full path too, for robust matching.
+        # The full path too, for absolute patterns and ones like */private/*.
         fnmatch(str(path), pattern)
-        or path.match(pattern)
         or _matches_segment_run(rel_parts, pattern, max(root_width, 0))
         for pattern in skip_patterns
     )
@@ -223,26 +222,29 @@ def _matches_segment_run(
     never matches a folder. ``drafts/`` means everything below that folder.
 
     The first ``root_width`` segments are the configured scan folder itself.
-    A match inside them is ignored: a project that keeps its documents in
-    ``archive/handbook`` wants them read.
+    A match inside them is ignored, and so is one that only adds ``*`` below
+    them: a project that keeps its documents in ``archive`` wants them read.
     """
-    normalized = pattern.replace("\\", "/").strip("/")
-    if not normalized:
+    written = pattern.replace("\\", "/")
+    pattern_parts = [part for part in written.split("/") if part not in ("", ".")]
+    if not pattern_parts:
         return False
-    pattern_parts = normalized.split("/")
     subtree = pattern_parts[-1] == "**"
     if subtree:
         pattern_parts = pattern_parts[:-1]
         if not pattern_parts:
-            return False
-    elif pattern.replace("\\", "/").endswith("/"):
+            return True
+    elif written.endswith("/"):
         subtree = True
     elif len(pattern_parts) == 1:
-        return fnmatch(rel_parts[-1], normalized)
+        return fnmatch(rel_parts[-1], pattern_parts[0])
     width = len(pattern_parts)
     if width == 0 or width > len(rel_parts):
         return False
     for start in range(max(root_width - width + 1, 0), len(rel_parts) - width + 1):
+        below_root = pattern_parts[max(root_width - start, 0):]
+        if start < root_width and all(part == "*" for part in below_root):
+            continue
         window = rel_parts[start:start + width]
         if all(
             fnmatch(segment, pattern_segment)

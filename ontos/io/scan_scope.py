@@ -124,12 +124,14 @@ def collect_scoped_documents(
     ]
 
 
-def load_all_documents(repo_root: Path, config: OntosConfig) -> Dict[str, DocumentData]:
+def load_all_documents(
+    repo_root: Path, config: OntosConfig, scope: ScanScope = ScanScope.LIBRARY
+) -> Dict[str, DocumentData]:
     """Load every document of the project, whatever the configured scope."""
     paths = collect_scoped_documents(
         repo_root,
         config,
-        ScanScope.LIBRARY,
+        scope,
         base_skip_patterns=config.scanning.skip_patterns,
     )
     return load_documents(paths, parse_frontmatter_content).documents

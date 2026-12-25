@@ -319,3 +319,33 @@ def test_scaffold_leaves_instruction_files_alone(tmp_path: Path) -> None:
     assert options.changed == []
     for name in ("AGENTS.md", "CLAUDE.md"):
         assert (tmp_path / "docs" / name).read_text(encoding="utf-8") == "# Rules\n"
+
+
+@pytest.mark.parametrize("header", ["", "---\nid: internal_index\ntype: atom\n---\n"])
+def test_scaffold_keeps_the_id_that_the_map_shows(tmp_path: Path, header: str) -> None:
+    """A file outside the default scope must not change IDs that are in use."""
+    _init_scaffold_workspace(tmp_path)
+    internal = tmp_path / ".ontos-internal" / "index.md"
+    internal.parent.mkdir()
+    internal.write_text(f"{header}# Internal\n", encoding="utf-8")
+    index = tmp_path / "docs" / "index.md"
+    index.write_text("# Home\n", encoding="utf-8")
+
+    assert _scaffold(tmp_path, index)[0] == 0
+
+    assert "id: index\n" in index.read_text(encoding="utf-8")
+
+
+def test_scaffold_never_takes_an_id_from_a_header_in_another_scope(
+    tmp_path: Path,
+) -> None:
+    _init_scaffold_workspace(tmp_path)
+    internal = tmp_path / ".ontos-internal" / "guide.md"
+    internal.parent.mkdir()
+    internal.write_text("---\nid: guide\ntype: atom\n---\n", encoding="utf-8")
+    guide = tmp_path / "docs" / "guide.md"
+    guide.write_text("# Guide\n", encoding="utf-8")
+
+    assert _scaffold(tmp_path, guide)[0] == 0
+
+    assert "id: docs_guide\n" in guide.read_text(encoding="utf-8")

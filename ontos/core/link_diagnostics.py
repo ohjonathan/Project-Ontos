@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -938,7 +939,7 @@ def _resolve_existing_workspace_path(
     current = workspace_root
     for segment in relative.parts:
         exact = current / segment
-        if exact.exists():
+        if os.path.exists(exact):  # unlike Path.exists, accepts any name
             current = exact
             continue
         try:

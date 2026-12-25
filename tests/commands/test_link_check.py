@@ -592,3 +592,14 @@ def test_link_check_human_output_respects_limit(tmp_path: Path):
     ]
     # one for depends_on group + one for body group at most
     assert len(depends_lines) <= 2
+
+
+def test_link_check_survives_a_very_long_link_target(tmp_path: Path):
+    _init_repo(tmp_path)
+    _write_doc(tmp_path / "docs" / "a.md", "a", body=f"[text]({'x' * 400}.md)")
+
+    result = _run_ontos(tmp_path, "link-check")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Traceback" not in result.stderr
+    assert "File name too long" not in result.stdout + result.stderr
