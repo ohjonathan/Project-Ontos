@@ -179,7 +179,9 @@ def setup_fixture(fixture_name: str) -> Path:
     # Initialize git repo (required for some commands)
     # v1.1: Configure git user to prevent CI failures
     subprocess.run(
-        ["git", "init"],
+        # The baselines record the branch name, so do not depend on the
+        # machine's init.defaultBranch.
+        ["git", "init", "--initial-branch=master"],
         cwd=temp_dir,
         capture_output=True,
         check=True
