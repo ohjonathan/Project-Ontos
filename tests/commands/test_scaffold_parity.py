@@ -96,25 +96,15 @@ def test_scaffold_discovery_io_failure_returns_internal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from ontos.commands.scaffold import ScaffoldOptions, _run_scaffold_command
-    from ontos.io.files import DocumentLoadIssue, DocumentLoadResult
 
     _init_scaffold_workspace(tmp_path)
     document = tmp_path / "docs" / "doc.md"
     document.write_text("# Document\n", encoding="utf-8")
-    monkeypatch.setattr(
-        "ontos.commands.scaffold.load_documents",
-        lambda *_args, **_kwargs: DocumentLoadResult(
-            documents={},
-            issues=[
-                DocumentLoadIssue(
-                    code="io_error",
-                    path=document,
-                    message="disk read failed",
-                )
-            ],
-            duplicate_ids={},
-        ),
-    )
+
+    def unreadable(_path):
+        raise OSError("disk read failed")
+
+    monkeypatch.setattr("ontos.commands.scaffold.read_utf8_for_mutation", unreadable)
     options = ScaffoldOptions(
         paths=[document],
         repo_root=tmp_path,
@@ -199,3 +189,25 @@ def test_scaffold_commit_failure_json_is_internal(
     assert payload["result"]["exit_category"] == "internal"
     assert "commit: disk unavailable" in payload["data"]["failures"]
     assert document.read_bytes() == original
+
+
+def test_one_broken_file_does_not_stop_the_others(tmp_path: Path) -> None:
+    from ontos.commands.scaffold import ScaffoldOptions, _run_scaffold_command
+
+    _init_scaffold_workspace(tmp_path)
+    docs = tmp_path / "docs"
+    (docs / "broken.md").write_text("---\ntitle: Setup: part 2\n---\n", encoding="utf-8")
+    (docs / "good.md").write_text("# Good\n", encoding="utf-8")
+    (docs / "README.md").write_text("# Read me\n", encoding="utf-8")
+    options = ScaffoldOptions(
+        repo_root=tmp_path, apply=True, dry_run=False, quiet=True
+    )
+
+    exit_code, _ = _run_scaffold_command(options)
+
+    assert exit_code == 2
+    assert [text for text in options.runtime_failures if "broken.md" in text]
+    assert "id: good" in (docs / "good.md").read_text(encoding="utf-8")
+    assert (docs / "broken.md").read_text(encoding="utf-8").startswith("---\ntitle: Setup")
+    # The loader leaves README files out unless they declare an ID.
+    assert (docs / "README.md").read_text(encoding="utf-8") == "# Read me\n"

@@ -201,7 +201,7 @@ class TestScaffoldPrompt:
         docs.mkdir()
         notes = git_repo / "notes"
         notes.mkdir()
-        (notes / "readme.md").write_text("# Notes")
+        (notes / "meeting.md").write_text("# Notes")
         
         input_prompts = []
         def mock_input(prompt):
