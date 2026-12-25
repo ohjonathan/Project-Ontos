@@ -313,21 +313,20 @@ statistics because every meaningful byte is derived from documents and config.
 
 ### Instruction files
 
-`AGENTS.md`, `.cursorrules`, and `CLAUDE.md` contain generated protocol text but
-may also contain preserved `USER CUSTOM` content. Regenerate them with
-`ontos agents`, `ontos export claude`, or `ontos export --all`. No-op or
-timestamp-only regeneration should not create backups or rewrite the file.
+`AGENTS.md`, `.cursorrules`, and `CLAUDE.md` belong to the user. Ontos owns one
+marked block in each and writes nothing outside it
+(`ontos/core/instruction_artifacts.py`). The block has no dates, counts or
+branch names, so it changes only when Ontos itself changes. Refresh it with
+`ontos agents`, `ontos export claude`, or `ontos export --all`.
 
-Because instruction files include reviewable user content, do not classify the
-entire files as disposable generated output. Preserve the custom block and
-review protocol changes normally.
+Do not classify these files as disposable generated output.
 
 ### Conflict policy
 
 Regeneration is the conflict-resolution policy:
 
-1. Resolve source documents, configuration, template changes, and intended
-   `USER CUSTOM` content.
+1. Resolve source documents, configuration, and the user's own text in
+   instruction files.
 2. Remove conflict markers from the output artifact.
 3. Run the owning Ontos generator.
 4. Review the regenerated diff and validation output.

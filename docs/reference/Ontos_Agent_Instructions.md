@@ -107,8 +107,8 @@ by an MCP tool.
 ## Core invariants
 
 - Never edit the generated context map manually. Run `ontos map`.
-- Never hand-edit generated instruction protocol text. Put durable local rules
-  inside the preserved `USER CUSTOM` block and regenerate.
+- Never edit the text between the `ontos:start` and `ontos:end` markers in an
+  instruction file. Put local rules anywhere outside them.
 - Dry-run a mutation when the command supports it. Apply only when the user has
   authorized the write.
 - Read a command's error and help before changing course. Do not invent flags.
@@ -135,8 +135,8 @@ Global `--json` and `--quiet`/`-q` work before or after a subcommand. Use
 | Search a concept | `ontos query --concept <tag>` |
 | Find stale documents | `ontos query --stale <days>` |
 | Archive the session | `ontos log --title "unique-session-title"` |
-| Generate agent instructions | `ontos agents --force` |
-| Generate all instruction files | `ontos export --all --force` |
+| Add or update the block in `AGENTS.md` | `ontos agents` |
+| Do that for every instruction file | `ontos export --all` |
 
 Query requires an explicit selector such as `--depends-on` or `--depended-by`;
 positional document IDs are unsupported.
@@ -161,7 +161,7 @@ ontos init --no-scaffold
 ontos init --skip-hooks
 ```
 
-`--scaffold` is an explicit write to untagged files under docs scope. Use
+`--scaffold` adds missing Ontos fields to files under docs scope. Use
 `--force` only when overwriting an existing configuration or Ontos-managed
 hooks is intentional; non-Ontos hooks are otherwise preserved.
 
@@ -237,14 +237,16 @@ Git hooks do not create or enrich session logs.
 ## Maintenance and consolidation
 
 ```bash
-ontos maintain --dry-run
-ontos maintain
+ontos maintain            # run the checks, list file changes
+ontos maintain --apply    # make those changes
 ontos maintain --skip consolidate_logs
 ```
 
+Show the user the listed changes before running it with `--apply`.
+
 Maintenance orchestrates nine registered tasks: `migrate_untagged`,
-`regenerate_map`, `health_check`, `curation_stats`, `promote_check`,
-`consolidate_logs`, `review_proposals`, `check_links`, and `sync_agents`.
+`consolidate_logs`, `regenerate_map`, `health_check`, `curation_stats`,
+`promote_check`, `review_proposals`, `check_links`, and `sync_agents`.
 `--skip` is repeatable or comma-separated.
 
 Run consolidation explicitly when the user intends to archive logs:

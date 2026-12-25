@@ -225,11 +225,11 @@ This creates:
 - `docs/` directory with full type hierarchy (`kernel/`, `strategy/`, `product/`, `atom/`, `logs/`, `reference/`, `archive/`)
 - `Ontos_Context_Map.md` document graph
 - Git hooks (optional)
-- `AGENTS.md` for AI agent activation (optional)
+- An Ontos block in `AGENTS.md`, so agents know how to load your context. Text you already have there is kept
 
 **Scaffold existing docs:** If you have existing markdown files, init will prompt to add Ontos metadata:
 ```bash
-ontos init --scaffold    # Auto-scaffold docs/ without prompting
+ontos init --scaffold    # Add Ontos fields to files in docs/ without prompting
 ontos init --no-scaffold # Skip scaffold prompt entirely
 ```
 
@@ -375,7 +375,7 @@ The MCP server exposes up to 18 tools depending on server flags:
 | `get_document` | Read one document by ID or path | ✅ |
 | `list_documents` | Paginated listing with type/status filters | ✅ |
 | `list_validation_warnings` | Paginated full validation warning records (filter by rule/severity) — v4.7 | ✅ |
-| `export_graph` | Structured graph export (optional file output) | ⚠️ |
+| `export_graph` | Structured graph export (can create a new `.json` file) | ⚠️ |
 | `query` | Dependency details for a single document | ✅ |
 | `health` | Server uptime, document count, version | ✅ |
 | `refresh` | Force cache rebuild after bulk changes | ⚠️ |
@@ -535,12 +535,12 @@ ontos activate     # Best-effort agent activation with diagnostics
 ontos map          # Generate/update context map
 ontos log --title "unique-session-title"  # Create without overwriting an earlier log
 ontos doctor       # Check graph health
-ontos maintain     # Run weekly maintenance (9 tasks)
+ontos maintain     # Run the checks and list file changes (--apply makes them)
 ontos link-check   # Scan for broken references
 ontos rename       # Safe ID rename across graph
 ontos retrofit --obsidian  # Sync Obsidian tags/aliases into frontmatter
 ontos promote      # Promote docs to Level 2
-ontos agents       # Regenerate AGENTS.md and .cursorrules
+ontos agents       # Add or update the Ontos block in AGENTS.md
 ontos serve        # Start MCP server for IDE integration
 ```
 
