@@ -1,5 +1,5 @@
 ---
-id: log_20261225_v5-0-3-file-safety-release
+id: log_20261225_v5-1-0-file-safety-release
 type: log
 status: active
 event_type: fix
@@ -9,7 +9,7 @@ branch: claude/v5.0.3-4-review-fixes
 created: '2026-12-25'
 ---
 
-# v5.0.3: never damage a user's file
+# v5.1.0: never damage a user's file
 
 ## Goal
 
@@ -21,13 +21,16 @@ what to cut, and first fix what can hurt someone who tries it.
 - **Ontos stays a public tool for others.** Work on it is judged by what a new
   user meets in the first hour.
 - **Fix first, then delete.** The bugs that cost users their text were small
-  mistakes in short code, so removing features would not have fixed them. v5.0.3
+  mistakes in short code, so removing features would not have fixed them. v5.1.0
   only repairs. v6.0.0 makes one clean break and removes portfolio mode,
   retrofit, env, the migrate commands and the MCP installer.
 - **Instruction files belong to the user.** Ontos writes inside one marked block
   in `AGENTS.md` and `CLAUDE.md` and nowhere else.
 - **When Ontos cannot tell who changed a file, it leaves the file alone** and
   says what to check. Recovery used to guess, and guessed wrong.
+- **The release is 5.1.0, not 5.0.3 as first planned.** `ontos maintain` now needs
+  `--apply` and some IDs change, which is more than a patch release should do. The
+  branch names still say 5.0.3.
 - **One independent adversarial review per release** replaces the llm-dev
   framework. Each accepted finding is closed by a test that fails without the fix.
 
@@ -54,8 +57,9 @@ what to cut, and first fix what can hurt someone who tries it.
 ## Testing
 
 - The full test suite, the golden files, and the suite without MCP on Python 3.9.
-- Real 5.0.2 and 5.0.3 packages on the same messy repository: 5.0.2 lost the
-  hand-written `AGENTS.md` text and ran the project's own code, 5.0.3 did neither.
+- Real packages of 5.0.2 and of this release, then still numbered 5.0.3, on the
+  same messy repository: 5.0.2 lost the hand-written `AGENTS.md` text and ran the
+  project's own code, this release did neither.
 - Interrupting commands with real signals at random moments, with edits made
   meanwhile. One edit in about 300 rapid series was still lost, in the gap of
   about 0.1 ms between checking a file and putting it back.

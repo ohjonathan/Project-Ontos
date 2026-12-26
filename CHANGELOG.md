@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 > For the full historical changelog with Ontos frontmatter (from v0.1.0), see [`Ontos_CHANGELOG.md`](Ontos_CHANGELOG.md).
 
-## [5.0.3] - 2026-12-24
+## [5.1.0] - 2026-12-24
 
 Ontos no longer replaces text that you wrote in `AGENTS.md`, `CLAUDE.md` or a
 document header, and works on a repository with repeated file names or a broken

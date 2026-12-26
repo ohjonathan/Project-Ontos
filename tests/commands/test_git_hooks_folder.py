@@ -121,7 +121,7 @@ def test_the_cli_check_does_not_run_an_ontos_from_the_current_folder(
     from ontos.commands.doctor import check_cli_availability
 
     script = tmp_path / "ontos"
-    script.write_text("#!/bin/sh\ntouch ran\necho 'ontos 5.0.3'\n")
+    script.write_text("#!/bin/sh\ntouch ran\necho 'ontos 5.1.0'\n")
     script.chmod(0o755)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PATH", ".", prepend=os.pathsep)

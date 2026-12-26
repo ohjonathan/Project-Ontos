@@ -286,7 +286,7 @@ malformed `required_version` expressions are errors. Legacy
 `[project]` section is ignored for compatibility. Negative dependency depth is
 clamped to zero and log retention below one is clamped to one.
 
-Ontos does not read `ontos_config.py` since v5.0.3. Move `LOGS_DIR` and
+Ontos does not read `ontos_config.py` since v5.1.0. Move `LOGS_DIR` and
 `DOCS_DIR` to `logs_dir` and `docs_dir` under `[paths]` in `.ontos.toml`. Instead
 of `AUTO_CONSOLIDATE = False`, set the environment variable `AUTO_CONSOLIDATE=0`
 or use `ontos maintain --skip consolidate_logs`.

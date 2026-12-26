@@ -404,7 +404,7 @@ Write tools are registered only when the server runs without `--read-only`. In r
 ### 5. Verify
 
 ```bash
-ontos --version   # Should show 5.0.x
+ontos --version   # Should show 5.1.x
 ontos serve       # Starts the stdio server (Ctrl+C to stop)
 ```
 
