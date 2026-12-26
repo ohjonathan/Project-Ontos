@@ -5,9 +5,11 @@ from __future__ import annotations
 import os
 import stat
 import sys
+import time
 
 import pytest
 
+from ontos.core import instruction_artifacts
 from ontos.core.instruction_artifacts import (
     InstructionFileState,
     generate_agents_files,
@@ -18,6 +20,7 @@ from ontos.core.instruction_artifacts import (
 )
 from ontos.core.instruction_protocol import BLOCK_END, INSTRUCTION_BLOCK
 
+OLD_START = "<!-- ontos:start - Ontos rewrites this block. Older wording. -->"
 HAND_WRITTEN = "# House rules\n\n- Run `make check` before every commit.\n"
 
 # Shortened output of `ontos agents` from v5.0.2.
@@ -141,7 +144,7 @@ def test_a_background_sync_never_connects_a_file(tmp_path):
 def test_only_an_outdated_block_is_replaced(tmp_path, newline):
     before = "# Mine\n\nBefore.\n\n"
     after = "\n\nAfter.\n## Session End\nMy own rule.\n"
-    old_block = f"<!-- ontos:start - older wording -->\nOld text\n{BLOCK_END}"
+    old_block = f"{OLD_START}\n## Heading the user changed\nOld text\n{BLOCK_END}"
     path = _write(
         tmp_path / "AGENTS.md", (before + old_block + after).replace("\n", newline)
     )
@@ -283,3 +286,266 @@ def test_all_formats_reports_the_worst_result(tmp_path):
     assert "Created" in message
     assert _read(tmp_path / "AGENTS.md") == damaged
     assert (tmp_path / ".cursorrules").exists()
+
+
+@pytest.mark.parametrize("example", ["...", "## Ontos\nRun `ontos activate`."])
+def test_markers_in_an_example_are_the_users_text(tmp_path, example):
+    text = (
+        "# Mine\n\nOntos writes a block like this:\n\n```md\n"
+        f"<!-- ontos:start -->\n{example}\n{BLOCK_END}\n```\n"
+    )
+    path = _write(tmp_path / "AGENTS.md", text)
+    assert inspect_instruction_file(path) is InstructionFileState.UNCONNECTED
+
+    assert _update(path)[0] == 0
+
+    assert _read(path) == f"{text}\n{INSTRUCTION_BLOCK}\n"
+    assert _update(path) == (0, f"Unchanged {path}")
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~~"])
+def test_a_quoted_block_in_a_code_fence_is_the_users_text(tmp_path, fence):
+    start = INSTRUCTION_BLOCK.splitlines()[0]
+    example = f"{fence}md\n{start}\nOur own words.\n{BLOCK_END}\n{fence}\n"
+    path = _write(tmp_path / "AGENTS.md", f"# Mine\n\n{example}")
+
+    assert update_instruction_file(path, title="# T", connect=False)[0] == 0
+    assert _read(path) == f"# Mine\n\n{example}"
+
+    old_block = f"{start}\nold\n{BLOCK_END}\n"
+    _write(path, f"{old_block}\n{example}\n```\nnever closed\n")
+    assert _update(path)[0] == 0
+    assert _read(path) == (
+        f"{INSTRUCTION_BLOCK}\n\n{example}\n```\nnever closed\n"
+    )
+
+
+@pytest.mark.parametrize("item", ["2. ```bash", "- ```", "- ~~~", "  * 1. ```sh"])
+def test_a_code_fence_in_a_list_does_not_hide_the_block(tmp_path, item):
+    fence = "~~~" if "~" in item else "```"
+    path = _write(
+        tmp_path / "AGENTS.md",
+        f"# Mine\n\n{item}\n   npm test\n   {fence}\n\n"
+        f"{INSTRUCTION_BLOCK}\n\n{fence}\nmore\n{fence}\n",
+    )
+    text = _read(path)
+
+    assert _update(path) == (0, f"Unchanged {path}")
+    assert _read(path) == text
+
+
+@pytest.mark.parametrize("items", ["- ```\n- ~~~", "1. ```bash\n   npm test"])
+def test_an_open_code_fence_ends_with_its_list_item(tmp_path, items):
+    block = INSTRUCTION_BLOCK.splitlines()
+    outdated = "\n".join([block[0], "old", block[-1]])
+    rest = "\n\n```\nmore\n```\n"
+    path = _write(tmp_path / "AGENTS.md", f"{items}\n\n{outdated}{rest}")
+
+    assert _update(path)[0] == 0
+    assert _read(path) == f"{items}\n\n{INSTRUCTION_BLOCK}{rest}"
+
+
+def test_a_small_heading_the_user_added_survives_conversion(tmp_path):
+    section = "#### Deploys\n\nAsk before deploying.\n\n| A |\n|---|\n| 1 |"
+    text = GENERATED_AGENTS.replace("## Core Invariants", f"{section}\n\n## Core Invariants")
+    path = _write(tmp_path / "AGENTS.md", text)
+
+    message = _update(path)[1]
+
+    assert section in _read(path)
+    assert "compare the two" in message
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs file permissions"
+)
+@pytest.mark.parametrize("text", [HAND_WRITTEN, GENERATED_AGENTS])
+def test_a_read_only_file_is_left_alone(tmp_path, text):
+    path = _write(tmp_path / "AGENTS.md", text)
+    path.chmod(0o444)
+
+    code, message = _update(path)
+
+    assert code == 5
+    assert "read-only" in message
+    assert _read(path) == text
+    assert [item.name for item in tmp_path.iterdir()] == ["AGENTS.md"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_a_backup_is_as_private_as_the_original(tmp_path):
+    path = _write(tmp_path / "AGENTS.md", GENERATED_AGENTS)
+    path.chmod(0o600)
+    _update(path)
+    assert stat.S_IMODE((tmp_path / "AGENTS.md.bak").stat().st_mode) == 0o600
+
+
+def test_old_instructions_next_to_the_block_are_pointed_out(tmp_path):
+    text = HAND_WRITTEN + "\n## Ontos Activation\n1. Run `ontos map`.\n"
+    path = _write(tmp_path / "AGENTS.md", text)
+    assert "older Ontos version" in _update(path)[1]
+    assert _read(path).startswith(text)
+
+
+def test_claude_block_goes_through_a_symlink(tmp_path):
+    (tmp_path / ".ontos.toml").write_text("")
+    target = _write(tmp_path / "AGENTS.md", HAND_WRITTEN)
+    link = tmp_path / "CLAUDE.md"
+    try:
+        link.symlink_to("AGENTS.md")
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+    assert generate_claude_file(repo_root=tmp_path)[0] == 0
+
+    assert link.is_symlink()
+    assert _read(target) == f"{HAND_WRITTEN}\n{INSTRUCTION_BLOCK}\n"
+
+
+def test_options_still_accept_force():
+    from ontos.commands.agents import AgentsOptions
+    from ontos.commands.export import ExportOptions
+    from ontos.commands.export_claude import ExportClaudeOptions
+
+    # `force` was the second positional field up to v5.0.2.
+    assert AgentsOptions(None, True, "cursor").format == "cursor"
+    assert ExportOptions(None, True).output_path is None
+    assert ExportClaudeOptions(None, True, True).quiet is True
+
+
+@pytest.mark.parametrize("lines", [11, 5000])
+def test_an_open_code_fence_in_a_list_is_read_quickly(tmp_path, lines):
+    path = _write(tmp_path / "AGENTS.md", "- ```\n" + "    x\n" * lines)
+    started = time.perf_counter()
+    assert inspect_instruction_file(path) is InstructionFileState.UNCONNECTED
+    assert time.perf_counter() - started < 0.5
+
+
+@pytest.mark.parametrize("opening", ["~~~md `example`", "```md\nas ```~~~ or ``\n```~~~"])
+def test_only_the_same_fence_closes_an_example(tmp_path, opening):
+    start = INSTRUCTION_BLOCK.splitlines()[0]
+    example = f"{opening}\n{start}\nOur own words.\n{BLOCK_END}\n{opening[:3]}\n"
+    path = _write(tmp_path / "AGENTS.md", example)
+
+    assert _update(path, connect=False)[0] == 0
+    assert _read(path) == example
+
+
+def test_an_example_in_a_code_fence_that_is_never_closed_stops_the_update(tmp_path):
+    start = INSTRUCTION_BLOCK.splitlines()[0]
+    text = f"# Mine\n\n```md\n{start}\nOur own words.\n{BLOCK_END}\n"
+    path = _write(tmp_path / "AGENTS.md", text)
+
+    code, message = _update(path)
+
+    assert code == 2
+    assert "never closed" in message
+    assert _read(path) == text
+
+
+def test_no_block_is_added_inside_an_open_code_fence(tmp_path):
+    path = _write(tmp_path / "AGENTS.md", "# Mine\n\n```\nnpm test\n")
+
+    code, message = _update(path)
+
+    assert code == 2
+    assert "line 3 is never closed" in message
+    assert _read(path) == "# Mine\n\n```\nnpm test\n"
+    assert _update(path, connect=False)[0] == 0
+
+
+@pytest.mark.parametrize(
+    "text", [None, HAND_WRITTEN, f"{OLD_START}\nold\n{BLOCK_END}\n", GENERATED_AGENTS]
+)
+def test_text_that_is_saved_during_the_update_is_kept(tmp_path, monkeypatch, text):
+    path = tmp_path / "AGENTS.md"
+    if text is not None:
+        _write(path, text)
+    replace = instruction_artifacts._replace_file
+
+    def save_first(target, *args):
+        _write(path, "saved in the editor\n")
+        replace(target, *args)
+
+    monkeypatch.setattr(instruction_artifacts, "_replace_file", save_first)
+    code, message = _update(path)
+
+    assert code == 2
+    assert "changed" in message
+    assert _read(path) == "saved in the editor\n"
+    assert not list(tmp_path.glob(".*"))
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hard link", "unreadable"])
+def test_a_backup_is_a_file_of_its_own(tmp_path, kind):
+    path = _write(tmp_path / "AGENTS.md", GENERATED_AGENTS)
+    taken = tmp_path / "AGENTS.md.bak"
+    try:
+        if kind == "symlink":
+            taken.symlink_to(path.name)
+        elif kind == "hard link":
+            os.link(path, taken)
+        else:
+            _write(taken, "mine").chmod(0)
+    except OSError:
+        pytest.skip("links are not available")
+
+    assert _update(path)[0] == 0
+    assert _read(tmp_path / "AGENTS.md.bak.1") == GENERATED_AGENTS
+
+
+def test_claude_file_outside_a_git_project_stays_in_its_folder(tmp_path):
+    project = tmp_path / "project"
+    (project / ".ontos").mkdir(parents=True)
+    other = _write(tmp_path / "other.md", "mine\n")
+    try:
+        (project / "CLAUDE.md").symlink_to(other)
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+    assert generate_claude_file(repo_root=project)[0] == 2
+    assert _read(other) == "mine\n"
+
+
+def test_a_hand_written_claude_file_that_mentions_ontos_is_not_converted(tmp_path):
+    text = GENERATED_CLAUDE.split("## Claude Notes")[0] + (
+        "Ask before you deploy.\n\n## Ontos Activation\nRun `ontos activate` first.\n"
+    )
+    path = _write(tmp_path / "CLAUDE.md", text)
+    assert inspect_instruction_file(path) is InstructionFileState.UNCONNECTED
+
+
+def test_conversion_keeps_code_blocks_whole(tmp_path):
+    example = "## Our notes\n\n```md\n# AGENTS.md\n## Quick Reference\n- \"ontos\"\n```\n\nEnd."
+    path = _write(tmp_path / "AGENTS.md", f"{GENERATED_AGENTS}\n{example}\n")
+    _update(path)
+    assert example in _read(path)
+
+
+def test_an_open_code_fence_above_the_block(tmp_path):
+    nested = "# Mine\n\n```markdown\n# Title\n\n```bash\nnpm test\n```\n\nMore text.\n```\n\n"
+    path = _write(tmp_path / "AGENTS.md", f"{nested}{INSTRUCTION_BLOCK}\n")
+    assert inspect_instruction_file(path) is InstructionFileState.CURRENT
+    assert _update(path) == (0, f"Unchanged {path}")
+
+    start = INSTRUCTION_BLOCK.splitlines()[0]
+    text = f"{nested}{start}\nold\n{BLOCK_END}\n"
+    _write(path, text)
+    code, message = _update(path)
+    assert code == 2 and "line 11 is never closed" in message
+    assert _read(path) == text
+
+    # Passes today and must keep passing: half a block is still reported.
+    _write(path, f"{start}\nhalf\n\n{INSTRUCTION_BLOCK}\n")
+    assert inspect_instruction_file(path) is InstructionFileState.DAMAGED
+
+
+def test_an_end_marker_in_an_open_code_block_does_not_end_the_block(tmp_path):
+    start = INSTRUCTION_BLOCK.splitlines()[0]
+    text = f"{start}\nold\n\n## Our own rules\n\n```\n{BLOCK_END}\n"
+    path = _write(tmp_path / "AGENTS.md", text)
+
+    code, message = _update(path)
+
+    assert code == 2 and "line 6 is never closed" in message
+    assert _read(path) == text

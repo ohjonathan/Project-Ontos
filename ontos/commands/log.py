@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Any, Set, Tuple
 
 from ontos.core.suggestions import suggest_impacts, load_document_index, validate_concepts
-from ontos.core.config import ConfigError
+from ontos.core.config import ConfigError, PathsConfig
 from ontos.core.context import SessionContext
 from ontos.core.schema import serialize_frontmatter
 from ontos.core.types import TEMPLATES, SECTION_TEMPLATES
@@ -67,12 +67,14 @@ class LogOptions:
 
 def _legacy_logs_dir_notice(project_root: Path) -> Optional[str]:
     """Say so when LOGS_DIR is set in an ``ontos_config.py`` Ontos no longer reads."""
+    if load_project_config(repo_root=project_root).paths.logs_dir != PathsConfig().logs_dir:
+        return None  # already moved to .ontos.toml
     for relative in ("ontos_config.py", ".ontos/scripts/ontos_config.py"):
         try:
             text = (project_root / relative).read_text(encoding="utf-8")
         except (OSError, ValueError):
             continue
-        if re.search(r"^LOGS_DIR\s*=", text, re.MULTILINE):
+        if re.search(r"^[ \t]*LOGS_DIR\s*[:=]", text, re.MULTILINE):
             return (
                 f"Ontos no longer runs {relative}, so its LOGS_DIR is ignored. "
                 "Set logs_dir under [paths] in .ontos.toml instead."
@@ -369,7 +371,9 @@ def log_command(options: LogOptions) -> int:
     except (OSError, ValueError, RuntimeError) as exc:
         unsafe_path_failure = any(
             marker in str(exc).lower()
-            for marker in ("outside the workspace", "symlink", "reparse point")
+            for marker in (
+                "outside the workspace", "inside .git", "symlink", "reparse point"
+            )
         )
         if unsafe_path_failure:
             exit_code = ExitCode.USAGE

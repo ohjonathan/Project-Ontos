@@ -4,7 +4,10 @@ from pathlib import Path
 from typing import Optional, Tuple
 import sys
 
+from ontos.commands.map import map_path_problem, outside_project_message
 from ontos.core.config import default_config, ConfigError
+from ontos.core.git import find_hooks_folder
+from ontos.core.paths import is_inside
 from ontos.io.config import save_project_config, config_exists
 
 # Explicit marker for hook detection
@@ -24,7 +27,7 @@ class InitOptions:
     json_output: bool = False
 
 
-def _confirm_hooks(options: InitOptions) -> bool:
+def _confirm_hooks(options: InitOptions, hooks_dir: Path) -> bool:
     """Confirm hook installation with user in TTY contexts.
 
     Returns:
@@ -50,7 +53,7 @@ def _confirm_hooks(options: InitOptions) -> bool:
     print("\nGit hooks to be installed:")
     print("  - pre-commit: Validates documentation before commits")
     print("  - pre-push: Ensures context map exists before push")
-    print("\nHooks location: .git/hooks/")
+    print(f"\nHooks location: {hooks_dir}")
     print("Use --skip-hooks to skip installation.\n")
 
     try:
@@ -178,7 +181,7 @@ def _prompt_scaffold(project_root: Path, config, options: InitOptions):
     return selected_paths
 
 
-def _run_scaffold(project_root: Path, paths, *, quiet: bool = False) -> None:
+def _run_scaffold(project_root: Path, paths) -> None:
     """Run scaffold on given paths during init. Non-fatal on failure.
 
     Matches the non-fatal pattern of _generate_agents_file().
@@ -196,13 +199,14 @@ def _run_scaffold(project_root: Path, paths, *, quiet: bool = False) -> None:
         )
         exit_code, message = _run_scaffold_command(options)
 
-        if exit_code == 0 and not quiet:
+        if exit_code == 0:
             print("   Scaffold complete.", file=sys.stderr)
-        elif exit_code != 0 and not quiet:
+        else:
             print(f"Warning: Scaffold completed with errors: {message}", file=sys.stderr)
+            for failure in options.runtime_failures:
+                print(f"   {failure.splitlines()[0]}", file=sys.stderr)
     except Exception as e:
-        if not quiet:
-            print(f"Warning: Could not run scaffold: {e}", file=sys.stderr)
+        print(f"Warning: Could not run scaffold: {e}", file=sys.stderr)
 
 
 def _run_init_command(options: InitOptions) -> Tuple[int, str]:
@@ -216,7 +220,7 @@ def _run_init_command(options: InitOptions) -> Tuple[int, str]:
         0: Success
         1: Already initialized (use --force)
         2: Not a git repository
-        3: Hooks skipped due to existing non-Ontos hooks
+        3: Hooks not installed: there are others, or their folder is a custom one
     """
     project_root = options.path or Path.cwd()
 
@@ -225,6 +229,25 @@ def _run_init_command(options: InitOptions) -> Tuple[int, str]:
     if config_path.exists() and not options.force:
         return 0, "Already initialized. Use --force to reinitialize."
 
+    # A project can contain links, so check where each path really is.
+    config = default_config()
+    dirs = [
+        config.paths.docs_dir,
+        config.paths.logs_dir,
+        f"{config.paths.docs_dir}/kernel",
+        f"{config.paths.docs_dir}/strategy",
+        f"{config.paths.docs_dir}/product",
+        f"{config.paths.docs_dir}/atom",
+        f"{config.paths.docs_dir}/reference",
+        f"{config.paths.docs_dir}/archive",
+    ]
+    for name in (config_path.name, *dirs):
+        if not is_inside(project_root / name, project_root):
+            return 2, outside_project_message(project_root / name)
+    problem = map_path_problem(project_root / config.paths.context_map, project_root)
+    if problem:
+        return 2, problem
+
     # 2. Check for git repository (handle worktrees)
     git_check = _check_git_repo(project_root)
     if git_check is not None:
@@ -232,7 +255,7 @@ def _run_init_command(options: InitOptions) -> Tuple[int, str]:
 
     # 3. Detect legacy .ontos/scripts/
     legacy_path = project_root / ".ontos" / "scripts"
-    if legacy_path.exists() and not options.json_output:
+    if legacy_path.exists():
         print("Warning: Legacy .ontos/scripts/ detected. Consider migrating.", file=sys.stderr)
 
     # Track created items for cleanup on abort
@@ -240,22 +263,13 @@ def _run_init_command(options: InitOptions) -> Tuple[int, str]:
 
     try:
         # 4. Create default config
-        config = default_config()
-        if not config_path.exists():
+        if config_path.exists():
+            _back_up(config_path, options)
+        else:
             created_paths.append(config_path)
         save_project_config(config, config_path)
 
         # 5. Create directory structure (full type hierarchy)
-        dirs = [
-            config.paths.docs_dir,
-            config.paths.logs_dir,
-            f"{config.paths.docs_dir}/kernel",
-            f"{config.paths.docs_dir}/strategy",
-            f"{config.paths.docs_dir}/product",
-            f"{config.paths.docs_dir}/atom",
-            f"{config.paths.docs_dir}/reference",
-            f"{config.paths.docs_dir}/archive",
-        ]
         for d in dirs:
             p = project_root / d
             if not p.exists():
@@ -267,27 +281,28 @@ def _run_init_command(options: InitOptions) -> Tuple[int, str]:
         # 5.5 Scaffold integration (optional, interactive)
         scaffold_paths = _prompt_scaffold(project_root, config, options)
         if scaffold_paths is not None:
-            _run_scaffold(
-                project_root,
-                scaffold_paths,
-                quiet=options.json_output,
-            )
+            _run_scaffold(project_root, scaffold_paths)
 
         # 6. Generate initial context map
         context_map_path = project_root / config.paths.context_map
         if not context_map_path.exists():
             created_paths.append(context_map_path)
-        _generate_initial_context_map(
-            project_root,
-            config,
-            quiet=options.json_output,
-        )
+        _generate_initial_context_map(project_root, config)
 
         # 7. Install hooks (with collision safety and consent)
-        if _confirm_hooks(options):
-            hooks_status = _install_hooks(project_root, options)
-        else:
-            hooks_status = 0  # Skipped by user choice
+        hooks_status = 0
+        hooks_dir, custom = find_hooks_folder(project_root)
+        if custom and not options.skip_hooks:
+            hooks_status = 3
+            print(
+                f"Warning: Git takes its hooks from {hooks_dir.resolve()} (set by "
+                "core.hooksPath or a link), which Ontos leaves alone. To use its "
+                "hooks, call 'ontos hook pre-commit' and 'ontos hook pre-push' from "
+                "yours.",
+                file=sys.stderr,
+            )
+        elif _confirm_hooks(options, hooks_dir):
+            hooks_status = _install_hooks(hooks_dir, options)
 
     except KeyboardInterrupt:
         # Cleanup partial initialization on Ctrl+C (reverse order)
@@ -306,7 +321,7 @@ def _run_init_command(options: InitOptions) -> Tuple[int, str]:
         return 130, "Aborted by user"  # Standard SIGINT exit code
 
     # 8. Auto-generate AGENTS.md (non-fatal on failure)
-    _generate_agents_file(project_root, quiet=options.json_output)
+    _generate_agents_file(project_root)
 
     # 9. Build success message
     msg = f"Initialized Ontos in {project_root}\n"
@@ -336,7 +351,7 @@ def _check_git_repo(project_root: Path) -> Optional[Tuple[int, str]]:
     return 2, "Not a git repository. Run 'git init' first."
 
 
-def _generate_initial_context_map(root: Path, config, *, quiet: bool = False) -> None:
+def _generate_initial_context_map(root: Path, config) -> None:
     """Generate initial context map by running the map command.
 
     Non-fatal on failure - creates placeholder if native command fails.
@@ -351,48 +366,45 @@ def _generate_initial_context_map(root: Path, config, *, quiet: bool = False) ->
             os.chdir(str(root))
 
             options = MapOptions(
-                output=root / config.paths.context_map,
                 strict=False,
                 json_output=False,
                 quiet=True,  # Suppress verbose output during init
             )
             exit_code = map_command(options)
 
-            if exit_code == 0 and not quiet:
+            if exit_code == 0:
                 print("   ✓ Context map generated", file=sys.stderr)
-            elif exit_code == 1 and not quiet:
+            elif exit_code == 1:
                 print(
-                    "   ⚠ Context map generated, but some documents have errors. "
+                    "Warning: Context map generated, but some documents have errors. "
                     "Run 'ontos map' to see them.",
                     file=sys.stderr,
                 )
-            elif exit_code != 0 and not quiet:
+            else:
                 print(f"Warning: Context map generation returned code {exit_code}", file=sys.stderr)
         finally:
             os.chdir(original_cwd)
 
     except Exception as e:
         # Fallback: create a minimal context map placeholder
-        if not quiet:
-            print(f"Warning: Could not generate context map: {e}", file=sys.stderr)
+        print(f"Warning: Could not generate context map: {e}", file=sys.stderr)
         try:
             context_map_path = root / config.paths.context_map
             if not context_map_path.exists():
                 context_map_path.write_text(
                     "# Ontos Context Map\n\n"
-                    "> Run `ontos map` to generate the full context map.\n"
+                    "> Run `ontos map` to generate the full context map.\n",
+                    encoding="utf-8",
                 )
-                if not quiet:
-                    print("   ✓ Created placeholder context map", file=sys.stderr)
+                print("   ✓ Created placeholder context map", file=sys.stderr)
         except Exception as fallback_error:
-            if not quiet:
-                print(
-                    f"Warning: Could not create placeholder: {fallback_error}",
-                    file=sys.stderr,
-                )
+            print(
+                f"Warning: Could not create placeholder: {fallback_error}",
+                file=sys.stderr,
+            )
 
 
-def _generate_agents_file(root: Path, *, quiet: bool = False) -> None:
+def _generate_agents_file(root: Path) -> None:
     """Create AGENTS.md, or add the Ontos block to an existing one.
 
     A failure here does not fail init.
@@ -405,49 +417,18 @@ def _generate_agents_file(root: Path, *, quiet: bool = False) -> None:
             output_path=root / "AGENTS.md",
         )
 
-        if not quiet:
-            prefix = "   ✓ " if exit_code == 0 else "Warning: "
-            print(prefix + message, file=sys.stderr)
+        prefix = "   ✓ " if exit_code == 0 else "Warning: "
+        print(prefix + message, file=sys.stderr)
     except Exception as e:
-        if not quiet:
-            print(f"Warning: Could not generate AGENTS.md: {e}", file=sys.stderr)
+        print(f"Warning: Could not generate AGENTS.md: {e}", file=sys.stderr)
 
 
-def _get_hooks_dir(root: Path) -> Path:
-    """Get the hooks directory for a git repository (handles worktrees)."""
-    git_path = root / ".git"
-
-    if git_path.is_file():
-        # Worktree: .git is a file containing "gitdir: /path/to/..."
-        content = git_path.read_text().strip()
-        if content.startswith("gitdir:"):
-            actual_git = Path(content[7:].strip())
-            if "worktrees" in actual_git.parts:
-                main_git = actual_git.parent.parent
-                hooks_dir = main_git / "hooks"
-            else:
-                hooks_dir = actual_git / "hooks"
-        else:
-            hooks_dir = root / ".git" / "hooks"
-    else:
-        hooks_dir = root / ".git" / "hooks"
-
-    # Create hooks directory if missing
-    hooks_dir.mkdir(parents=True, exist_ok=True)
-
-    return hooks_dir
-
-
-def _install_hooks(root: Path, options: InitOptions) -> int:
+def _install_hooks(hooks_dir: Path, options: InitOptions) -> int:
     """Install git hooks with collision safety."""
-    if options.skip_hooks:
-        return 0
-
     try:
-        hooks_dir = _get_hooks_dir(root)
-    except Exception as e:
-        if not options.json_output:
-            print(f"Warning: Could not access hooks directory: {e}", file=sys.stderr)
+        hooks_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        print(f"Warning: Could not access hooks directory: {e}", file=sys.stderr)
         return 3
 
     hooks = ["pre-push", "pre-commit"]
@@ -456,58 +437,68 @@ def _install_hooks(root: Path, options: InitOptions) -> int:
     for hook in hooks:
         hook_path = hooks_dir / hook
         try:
-            if hook_path.exists():
-                if _is_ontos_hook(hook_path):
+            is_link = hook_path.is_symlink()
+            if hook_path.exists() and hook_path.read_text(
+                encoding="utf-8", errors="replace"
+            ) == _shim_text(hook):
+                if not is_link:
                     _write_shim_hook(hook_path, hook)
-                elif options.force:
+            elif is_link or hook_path.exists():
+                # The file behind a link is not ours to change.
+                if options.force or (_is_ontos_hook(hook_path) and not is_link):
+                    if hook_path.exists():
+                        _back_up(hook_path, options)
+                    hook_path.unlink()
                     _write_shim_hook(hook_path, hook)
                 else:
                     skipped.append(hook)
-                    if not options.json_output:
-                        print(
-                            f"Warning: Existing {hook} hook detected. Skipping. "
-                            "Use --force to overwrite, or manually integrate.",
-                            file=sys.stderr,
-                        )
+                    print(
+                        f"Warning: Existing {hook} hook detected. Skipping. "
+                        "Use --force to overwrite, or manually integrate.",
+                        file=sys.stderr,
+                    )
             else:
                 _write_shim_hook(hook_path, hook)
         except PermissionError as e:
-            if not options.json_output:
-                print(
-                    f"Warning: Cannot write {hook} hook (permission denied): {e}",
-                    file=sys.stderr,
-                )
+            print(
+                f"Warning: Cannot write {hook} hook (permission denied): {e}",
+                file=sys.stderr,
+            )
             skipped.append(hook)
         except Exception as e:
-            if not options.json_output:
-                print(f"Warning: Failed to install {hook} hook: {e}", file=sys.stderr)
+            print(f"Warning: Failed to install {hook} hook: {e}", file=sys.stderr)
             skipped.append(hook)
 
     return 3 if skipped else 0
 
 
+def _back_up(path: Path, options: InitOptions) -> None:
+    from ontos.core.backup import back_up
+
+    backup = back_up(path)
+    if not options.json_output:
+        print(f"Saved your previous {path.name} as {backup.name}", file=sys.stderr)
+
+
 def _is_ontos_hook(path: Path) -> bool:
     """Check if hook file is an Ontos shim (uses explicit marker)."""
     try:
-        content = path.read_text()
+        content = path.read_text(encoding="utf-8")
         return ONTOS_HOOK_MARKER in content
     except Exception:
         return False
 
 
-def _write_shim_hook(path: Path, hook_type: str) -> None:
+def _shim_text(hook_type: str) -> str:
     """
-    Write minimal shim hook with marker.
+    Return the minimal shim hook with marker.
     
     Per Spec v1.1 Section 4.6: Python-based shim hooks with 3-method fallback:
     1. PATH lookup (preferred)
-    2. sys.executable -m ontos
+    2. The ontos package of the Python that runs the hook
     3. Graceful degradation (allow operation, warn)
     """
-    import os
-    import stat
-    
-    shim = f'''#!/usr/bin/env python3
+    return f'''#!/usr/bin/env python3
 {ONTOS_HOOK_MARKER}
 """Ontos {hook_type} hook. Delegates to ontos CLI."""
 import subprocess
@@ -523,11 +514,14 @@ def run_hook():
     except FileNotFoundError:
         pass
 
-    # Method 2: sys.executable -m ontos
+    # Method 2: the package of this Python. "-m ontos" would look in the project first
     try:
-        return subprocess.call([sys.executable, "-m", "ontos"] + args)
-    except Exception:
+        from ontos.cli import main
+    except ImportError:
         pass
+    else:
+        sys.argv[1:] = args
+        return main()
 
     # Method 3: Graceful degradation
     print("Warning: ontos not found. Skipping hook.", file=sys.stderr)
@@ -536,7 +530,13 @@ def run_hook():
 if __name__ == "__main__":
     sys.exit(run_hook())
 '''
-    path.write_text(shim, encoding='utf-8')
+
+
+def _write_shim_hook(path: Path, hook_type: str) -> None:
+    import os
+    import stat
+
+    path.write_text(_shim_text(hook_type), encoding='utf-8')
 
     # Set executable permission (no-op on Windows, required on Unix)
     if os.name != 'nt':  # Not Windows

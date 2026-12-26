@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from ontos.core.body_refs import MatchType, ZoneType, scan_body_references
-from ontos.core.context import SessionContext
+from ontos.core.context import FileChangedError, SessionContext
 from ontos.core.errors import OntosUserError
 from ontos.core.frontmatter_edit import (
     InvalidDocumentEncodingError,
@@ -25,7 +25,13 @@ from ontos.core.schema import serialize_frontmatter, validate_document_id
 from ontos.core.rename_transaction import RenameTransaction, recover_rename_transaction
 from ontos.core.types import DocumentData
 from ontos.io.config import load_project_config
-from ontos.io.files import DocumentLoadIssue, find_project_root, load_documents, scan_documents
+from ontos.io.files import (
+    DocumentLoadIssue,
+    find_project_root,
+    load_documents,
+    lost_file_name_id,
+    scan_documents,
+)
 from ontos.io.scan_scope import ScanScope, collect_scoped_documents, resolve_scan_scope
 from ontos.io.yaml import parse_frontmatter_content
 from ontos.mcp.locking import workspace_lock
@@ -41,7 +47,7 @@ REASON_ANCHOR_ALIAS = "anchor_or_alias"
 REASON_NESTED_INLINE = "nested_inline_collection"
 REASON_UNPATCHABLE_FORMAT = "unpatchable_field_format"
 
-POST_APPLY_WARNING = "Derived artifacts may be stale. Run `ontos map` and `ontos agents` to regenerate."
+POST_APPLY_WARNING = "Derived artifacts may be stale. Run `ontos map` to regenerate."
 
 
 @dataclass
@@ -90,6 +96,7 @@ class RenameWarning:
 @dataclass
 class FilePlan:
     path: Path
+    original: str
     new_content: str
     frontmatter_edits: List[FrontmatterEdit] = field(default_factory=list)
     body_edits: List[BodyEdit] = field(default_factory=list)
@@ -169,8 +176,12 @@ def rename_command(options: RenameOptions) -> int:
         try:
             repo_root = find_project_root()
             with workspace_lock(repo_root) as lock_guard:
-                recover_rename_transaction(repo_root)
-                return _rename_command_locked(options, lock_guard)
+                undone = recover_rename_transaction(repo_root)
+                try:
+                    return _rename_command_locked(options, lock_guard, len(undone))
+                except KeyboardInterrupt:
+                    recover_rename_transaction(repo_root)  # leave no record of it
+                    raise
         except OntosUserError:
             raise
         except Exception as exc:
@@ -229,7 +240,9 @@ def rename_command(options: RenameOptions) -> int:
     files_to_apply = [item for item in plan.files if item.has_changes]
     ctx = SessionContext.from_repo(prepared.scope_data.repo_root)
     for file_plan in files_to_apply:
-        ctx.buffer_write(file_plan.path, file_plan.new_content)
+        ctx.buffer_write(
+            file_plan.path, file_plan.new_content, expected=file_plan.original
+        )
 
     try:
         modified_paths = ctx.commit()
@@ -277,10 +290,20 @@ def rename_command(options: RenameOptions) -> int:
     return 0
 
 
-def _rename_command_locked(options: RenameOptions, lock_guard) -> int:
+def _rename_command_locked(
+    options: RenameOptions, lock_guard, undone_files: int = 0
+) -> int:
     """Plan and commit an apply-mode rename under one workspace lock."""
 
     prepared, error = _prepare_plan(options, mode="apply")
+    if error is not None and undone_files:
+        error = replace(
+            error,
+            message=(
+                "An earlier, interrupted rename was undone first, which changed "
+                f"{undone_files} file(s). {error.message}"
+            ),
+        )
     if error is not None:
         if error.code in {"invalid_old_id", "invalid_new_id"}:
             raise OntosUserError(error.message, code="E_USER_INPUT")
@@ -319,7 +342,7 @@ def _rename_command_locked(options: RenameOptions, lock_guard) -> int:
     files_to_apply = [item for item in plan.files if item.has_changes]
     transaction = RenameTransaction.prepare(
         prepared.scope_data.repo_root,
-        [item.path for item in files_to_apply],
+        [(item.path, item.original, item.new_content) for item in files_to_apply],
     )
     ctx = SessionContext(
         repo_root=prepared.scope_data.repo_root,
@@ -330,7 +353,9 @@ def _rename_command_locked(options: RenameOptions, lock_guard) -> int:
         staging_token=transaction.staging_token,
     )
     for file_plan in files_to_apply:
-        ctx.buffer_write(file_plan.path, file_plan.new_content)
+        ctx.buffer_write(
+            file_plan.path, file_plan.new_content, expected=file_plan.original
+        )
 
     try:
         modified_paths = ctx.commit()
@@ -338,18 +363,24 @@ def _rename_command_locked(options: RenameOptions, lock_guard) -> int:
         committed_paths = {path.resolve() for path in modified_paths}
         if planned_paths != committed_paths:
             raise RuntimeError("Commit result does not match the planned file set")
+    except FileChangedError as exc:
+        raise FileChangedError(
+            exc.path, transaction.rollback(unwritten=exc.path)
+        ) from exc
     except Exception as exc:
-        restored = transaction.rollback()
+        outcome = transaction.rollback()
         return _emit_error(
             options=options,
             mode="apply",
             scope=plan.scope,
             old_id=plan.old_id,
             new_id=plan.new_id,
-            error=RenameError(code="commit_failed", message=f"Rename rolled back: {exc}"),
+            error=RenameError(
+                code="commit_failed",
+                message=f"Rename rolled back: {exc}. {outcome}",
+            ),
             warnings=plan.warnings,
             partial_commit=False,
-            applied_paths=[str(path) for path in restored],
             summary=plan.summary,
         )
 
@@ -463,7 +494,7 @@ def build_rename_plan(
             ),
         )
 
-    if any(_frontmatter_id_value(doc.frontmatter) == new_id for doc in docs.values()):
+    if new_id in docs:
         return None, RenameError(
             code="new_id_exists",
             message=f"new_id '{new_id}' already exists in active scope.",
@@ -479,6 +510,14 @@ def build_rename_plan(
                     ".ontos-internal. Use --scope library."
                 ),
             )
+
+    lost = lost_file_name_id(docs, {old_docs[0].filepath: new_id})
+    if lost:
+        _, lost_id, reason = lost
+        return None, RenameError(
+            code="file_name_id_lost",
+            message=f"{reason} Add `id: {lost_id}` to its header first.",
+        )
 
     if load_issues is not None:
         sightings = _scan_parse_failed_files_for_target(
@@ -692,7 +731,11 @@ def _load_external_ids(repo_root: Path, config) -> set[str]:
     external_root = repo_root / ".ontos-internal"
     if not external_root.exists():
         return set()
-    paths = scan_documents([external_root], skip_patterns=list(config.scanning.skip_patterns))
+    paths = scan_documents(
+        [external_root],
+        skip_patterns=list(config.scanning.skip_patterns),
+        pattern_root=repo_root,
+    )
     result = load_documents(paths, parse_frontmatter_content)
     return set(result.documents.keys())
 
@@ -767,6 +810,7 @@ def _build_file_plan(*, path: Path, old_id: str, new_id: str) -> Optional[FilePl
     if unsupported:
         return FilePlan(
             path=path,
+            original=decoded.original,
             new_content=decoded.original,
             frontmatter_edits=[],
             body_edits=[],
@@ -790,21 +834,23 @@ def _build_file_plan(*, path: Path, old_id: str, new_id: str) -> Optional[FilePl
             if match.rewritable
             else match.raw_match
         )
+        rewritable = match.rewritable and replacement != match.raw_match
         body_edits.append(
             BodyEdit(
                 line=body_base_line + match.line,
                 zone=match.zone.value,
                 match_type=match.match_type.value,
-                rewritable=match.rewritable,
+                rewritable=rewritable,
                 old=match.raw_match,
                 new=replacement,
                 context_before=match.context_before,
                 context_line=match.line_text,
                 context_after=match.context_after,
-                skip_reason=match.skip_reason,
+                skip_reason=match.skip_reason
+                or (None if rewritable else "a link to a file, which keeps its name"),
             )
         )
-        if match.rewritable:
+        if rewritable:
             replacements.append((match.abs_start, match.abs_end, replacement))
 
     new_body = body_text
@@ -827,6 +873,7 @@ def _build_file_plan(*, path: Path, old_id: str, new_id: str) -> Optional[FilePl
 
     return FilePlan(
         path=path,
+        original=decoded.original,
         new_content=new_content,
         frontmatter_edits=frontmatter_edits,
         body_edits=body_edits,
@@ -1233,46 +1280,9 @@ def _replacement_for_match(match, *, old_id: str, new_id: str) -> str:
 
 
 def _rewrite_markdown_target(raw_target: str, *, old_id: str, new_id: str) -> str:
-    target = raw_target
-    has_angle = target.startswith("<") and target.endswith(">")
-    if has_angle:
-        target = target[1:-1]
-
-    if "#" in target:
-        base, fragment = target.split("#", 1)
-        fragment_part = "#" + fragment
-    else:
-        base = target
-        fragment_part = ""
-
-    if "/" in base:
-        separator = "/"
-    elif "\\" in base:
-        separator = "\\"
-    else:
-        separator = ""
-
-    prefix = ""
-    leaf = base
-    if separator:
-        parts = base.split(separator)
-        prefix = separator.join(parts[:-1]) + separator if len(parts) > 1 else ""
-        leaf = parts[-1]
-
-    extension = ""
-    if leaf.lower().endswith(".md"):
-        extension = leaf[-3:]
-        stem = leaf[:-3]
-    else:
-        stem = leaf
-
-    if stem == old_id:
-        leaf = f"{new_id}{extension}"
-
-    rewritten = f"{prefix}{leaf}{fragment_part}"
-    if has_angle:
-        return f"<{rewritten}>"
-    return rewritten
+    """Rename a link to the ID. A path leads to a file, and that keeps its name."""
+    link = re.fullmatch(rf"(<?){re.escape(old_id)}((?:#.*)?>?)", raw_target)
+    return f"{link[1]}{new_id}{link[2]}" if link else raw_target
 
 
 def _emit_noop(options: RenameOptions, plan: RenamePlan) -> None:
@@ -1325,7 +1335,7 @@ def _emit_dry_run(options: RenameOptions, plan: RenamePlan) -> None:
     print(f"  Planned file edits: {plan.summary.planned_files}")
     print(f"  Frontmatter edits: {plan.summary.frontmatter_edits}")
     print(f"  Body edits (rewritable): {plan.summary.body_edits}")
-    print(f"  Body sightings skipped (code zones): {plan.summary.skipped_zone_sightings}")
+    print(f"  Body sightings skipped: {plan.summary.skipped_zone_sightings}")
     if plan.summary.warnings:
         print(f"  Warnings: {plan.summary.warnings}")
     print()
@@ -1445,7 +1455,7 @@ def _emit_error(
             ),
             "files": [],
             "applied_paths": list(applied_paths or []),
-            "post_apply_warning": POST_APPLY_WARNING if mode == "apply" else None,
+            "post_apply_warning": POST_APPLY_WARNING if applied_paths else None,
             "partial_commit": {
                 "detected": partial_commit,
                 "message": error.message if partial_commit else None,

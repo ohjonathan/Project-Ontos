@@ -16,11 +16,14 @@ from ontos.commands.map import (
     GenerateMapOptions,
     build_map_config,
     generate_context_map,
+    skipped_files,
 )
 from ontos.core.config import required_version_incompatibility
 from ontos.core.content_hash import compute_content_hash
+from ontos.core.context import SessionContext
 from ontos.core.errors import OntosUserError
 from ontos.core.ontology import TYPE_DEFINITIONS
+from ontos.core.paths import is_git_internal
 from ontos.core.snapshot import DocumentSnapshot
 from ontos.core.types import DocumentData, ValidationError, ValidationResult
 from ontos.core.warning_groups import (
@@ -156,22 +159,33 @@ def activate(
     ``list_validation_warnings`` tool instead.
     """
     _enforce_workspace_scope(cache, workspace_id)
+    view = cache.get_fresh_view()
     version_issue = required_version_incompatibility(
-        cache.config.ontos.required_version,
+        view.config.ontos.required_version,
         ontos.__version__,
     )
-    if version_issue:
+    load_result = view.snapshot.load_result
+    skipped = skipped_files(load_result, view.workspace_root) if load_result else []
+    problem = version_issue
+    if not problem and skipped and not view.snapshot.documents:
+        problem = (
+            "None of the documents could be loaded. "
+            f"Fix {skipped[0][0]}: {skipped[0][1]}"
+        )
+    if problem:
         setattr(cache, "activation_performed", False)
         return {
             "status": "not_usable",
-            "workspace": cache.workspace_root.name,
-            "workspace_path": str(cache.workspace_root),
-            "doc_count": cache.canonical_view.total_count,
+            "workspace": view.workspace_root.name,
+            "workspace_path": str(view.workspace_root),
+            "doc_count": view.canonical_view.total_count,
             "loaded_ids": [],
             "recommendation": (
                 "halt; retry activation with a compatible Ontos installation"
+                if version_issue
+                else "halt; repair the documents, then retry activation"
             ),
-            "reason": version_issue,
+            "reason": problem,
             "warnings_total": 0,
             "warnings_truncated": False,
             "warning_groups": [],
@@ -186,7 +200,6 @@ def activate(
             "use the list_validation_warnings tool for full records.",
             code="E_INVALID_WARNINGS_MODE",
         )
-    view = cache.get_fresh_view()
     setattr(cache, "activation_performed", True)
     records = _normalize_warnings(
         view.snapshot.validation_result,
@@ -286,6 +299,7 @@ def context_map(
             cache.workspace_root,
             cache.config,
             resolve_scan_scope(None, cache.config.scanning.default_scope),
+            cache.snapshot.load_result,
         ),
         GenerateMapOptions(
             compact=compact_modes[compact_key],
@@ -392,20 +406,24 @@ def export_graph(
                 code="E_READ_ONLY",
             )
         resolved_path, rel_path = _resolve_workspace_path(cache.workspace_root, export_to_file)
-        if resolved_path.suffix != ".json" or ".git" in Path(rel_path).parts:
+        if resolved_path.suffix != ".json" or is_git_internal(Path(rel_path)):
             raise OntosUserError(
                 "export_to_file must name a new .json file outside .git.",
                 code="E_INVALID_PATH",
             )
-        resolved_path.parent.mkdir(parents=True, exist_ok=True)
+        # A header can hold values that JSON has no type for, such as dates.
+        text = json.dumps(ordered_payload, indent=2, default=str)
         try:
-            with resolved_path.open("x", encoding="utf-8") as handle:
-                json.dump(ordered_payload, handle, indent=2)
+            SessionContext(
+                repo_root=cache.workspace_root, config={}
+            ).create_text_file_exclusively(resolved_path, text)
         except FileExistsError as exc:
             raise OntosUserError(
                 f"File already exists: {rel_path}. Choose a new file name.",
                 code="E_FILE_EXISTS",
             ) from exc
+        except ValueError as exc:  # a folder, or a path below a file
+            raise OntosUserError(str(exc), code="E_INVALID_PATH") from exc
         return {
             "success": True,
             "path": rel_path,

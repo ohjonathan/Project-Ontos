@@ -43,3 +43,21 @@ def test_add_header_fields(document, expected):
 def test_a_broken_header_is_refused():
     with pytest.raises(ValueError):
         add_header_fields("---\ntitle: Setup: part 2\n---\n", FIELDS)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        '{\n  "title": "J"\n}\n',
+        '{"title": "J", "tags": ["web"]}\n',
+        '{ "title": "J",\n  "tags": ["web"] }\n',
+    ],
+)
+def test_a_json_header_is_left_alone(header):
+    with pytest.raises(ValueError, match="not YAML"):
+        add_header_fields(f"{header}\nBody.\n", {"id": "post"})
+
+
+@pytest.mark.parametrize("text", ["{% include x %}\nBody.\n", "{{< x >}}\n", "{\n  just text\n}\n"])
+def test_a_page_that_starts_with_a_brace_gets_a_header(text):
+    assert add_header_fields(text, {"id": "post"}).endswith(text)

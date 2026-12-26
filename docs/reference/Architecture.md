@@ -229,10 +229,12 @@ later invocation to recover only the paths touched by the interrupted rename.
 ### MCP writes
 
 MCP mutations validate `read_only`, workspace identity, scope, and paths before
-entering the shared transaction layer. After a successful commit they rebuild
-the workspace snapshot and, in portfolio mode, the affected index row. If the
-post-write rebuild fails, the write orchestrator restores the transaction and
-reconverges the cache/index rather than reporting a successful stale state.
+entering the shared transaction layer. If the commit fails, the files are put
+back. The next read rebuilds the workspace snapshot. In portfolio mode the tool
+also updates the index. If only that update fails, the file stays saved, the
+error goes to the server log, and `search` and `project_registry` stay out of
+date until the next write in that workspace or a server restart. `refresh` does
+not update the portfolio index.
 
 ## Extension points
 

@@ -6,10 +6,13 @@ from typing import List, Optional, Tuple
 
 from ontos.core.curation import create_stub, generate_id_from_path
 from ontos.core.schema import serialize_frontmatter, validate_document_id
+from ontos.core.config import ConfigError
 from ontos.core.context import SessionContext
 from ontos.core.errors import OntosUserError
 from ontos.core.ontology import get_valid_types
+from ontos.io.config import load_project_config
 from ontos.io.files import find_project_root
+from ontos.io.scan_scope import load_all_documents
 from ontos.ui.output import OutputHandler
 
 _VALID_DOC_TYPES = frozenset(get_valid_types())
@@ -67,7 +70,7 @@ def write_stub_to_context(
     ctx: SessionContext,
     output: OutputHandler
 ) -> bool:
-    """Generate content and buffer write for stub."""
+    """Create the stub file. Never replace one."""
     try:
         fm_yaml = serialize_frontmatter(frontmatter)
         title = frontmatter.get('id', 'Untitled').replace('_', ' ').title()
@@ -87,10 +90,12 @@ def write_stub_to_context(
 
 <!-- Add your content here -->
 """
-        ctx.buffer_write(filepath, content)
+        ctx.create_text_file_exclusively(filepath, content)
         return True
+    except FileExistsError as exc:
+        raise _already_exists(filepath) from exc
     except Exception as e:
-        output.error(f"Failed to prepare stub: {e}")
+        output.error(f"Failed to write stub: {e}")
         return False
 
 
@@ -150,14 +155,12 @@ def _run_stub_command(options: StubOptions) -> Tuple[int, str]:
         dest = params['output']
         if not dest.is_absolute():
             dest = root / dest
-            
+        if dest.exists():
+            raise _already_exists(dest)
+        _check_id_is_new(root, params['id'])
+
         ctx = SessionContext.from_repo(root)
         if write_stub_to_context(dest, fm, ctx, output):
-            try:
-                ctx.commit()
-            except Exception as exc:
-                output.error(f"Failed to commit stub changes: {exc}")
-                return 5, f"Commit failed: {exc}"
             output.success(f"Created stub: {dest}")
             return 0, f"Created {dest}"
         else:
@@ -187,6 +190,27 @@ def stub_command(options: StubOptions) -> int:
     """Run stub command and return exit code only."""
     exit_code, _ = _run_stub_command(options)
     return exit_code
+
+
+def _already_exists(path: Path) -> OntosUserError:
+    return OntosUserError(
+        f"File already exists: {path}. Choose another --output.",
+        code="E_FILE_EXISTS",
+    )
+
+
+def _check_id_is_new(root: Path, doc_id: str) -> None:
+    """Refuse an ID that a document has."""
+    try:
+        documents = load_all_documents(root, load_project_config(repo_root=root))
+    except ConfigError as exc:
+        raise OntosUserError(f"Config error: {exc}", code="E_CONFIG_ERROR") from exc
+    if doc_id in documents:
+        raise OntosUserError(
+            f"{documents[doc_id].filepath} already has the ID '{doc_id}'. "
+            "Choose another --id.",
+            code="E_DUPLICATE_ID",
+        )
 
 
 def _validate_stub_params(params: dict) -> None:

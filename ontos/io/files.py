@@ -8,6 +8,7 @@ Phase 2 Decomposition - Created from Phase2-Implementation-Spec.md Section 4.7
 """
 
 import os
+import re
 import warnings
 from collections import Counter
 from fnmatch import fnmatch
@@ -18,6 +19,7 @@ from dataclasses import dataclass, replace
 
 from ontos.core.types import DocumentType, DocumentStatus, DocumentData
 from ontos.core.cache import DocumentCache
+from ontos.core.config import ScanningConfig
 
 
 @dataclass
@@ -126,13 +128,20 @@ def scan_documents(
     skip_patterns: List[str] = None,
     *,
     workspace_root: Optional[Path] = None,
+    pattern_root: Optional[Path] = None,
     exclude_transient: bool = False,
+    named: bool = False,
 ) -> List[Path]:
     """Recursively find markdown files.
 
     Args:
         dirs: Directories to scan
         skip_patterns: Glob patterns to skip
+        workspace_root: Leave out files that are really outside this folder
+        pattern_root: The project folder that the patterns start from, if it is
+            not workspace_root
+        named: The user asked for these folders, so a pattern that covers a whole
+            folder of dirs does not apply to it
 
     Returns:
         List of markdown file paths
@@ -145,15 +154,20 @@ def scan_documents(
         if not dir_path.exists():
             continue
         for md_file in dir_path.rglob("*.md"):
-            if exclude_transient and _is_transient_markdown_candidate(md_file):
+            if exclude_transient and is_transient_markdown(md_file):
                 continue
-            if not matches_skip_pattern(
-                md_file, skip_patterns, workspace_root, dir_path
+            root = pattern_root or workspace_root
+            if matches_skip_pattern(md_file, skip_patterns, root, dir_path, named):
+                continue
+            resolved = md_file.resolve()
+            if workspace_resolved is not None and not resolved.is_relative_to(workspace_resolved):
+                continue
+            # A link does not bring in a file that its own path leaves out.
+            if resolved != md_file and matches_skip_pattern(
+                resolved, skip_patterns, root, dir_path.resolve(), named=True
             ):
-                resolved = md_file.resolve()
-                if workspace_resolved is not None and not resolved.is_relative_to(workspace_resolved):
-                    continue
-                results.add(resolved)
+                continue
+            results.add(resolved)
 
     return sorted(list(results))
 
@@ -163,14 +177,25 @@ def matches_skip_pattern(
     skip_patterns: List[str],
     workspace_root: Optional[Path],
     scan_root: Path,
+    named: bool = False,
 ) -> bool:
     """Whether a configured skip pattern excludes this file."""
     rel_parts = _relative_segments(path, workspace_root, scan_root)
+    root_width = 0
+    if path.is_relative_to(scan_root):
+        root_width = max(len(rel_parts) - len(path.relative_to(scan_root).parts), 0)
+    in_project = "/" + "/".join(rel_parts)
+    scan_folder = "/".join(("", *rel_parts[:root_width], ""))
+    defaults = ScanningConfig().skip_patterns
     return any(
-        # Check against the full path too, for robust matching.
-        fnmatch(str(path), pattern)
-        or path.match(pattern)
-        or _matches_segment_run(rel_parts, pattern)
+        # As one text too, where * spans folders: */private/* covers all of private.
+        fnmatch(str(path) if os.path.isabs(pattern) else in_project, pattern)
+        and not (named and fnmatch(scan_folder, pattern))
+        or _matches_segment_run(
+            rel_parts,
+            pattern,
+            root_width if named or pattern in defaults else 0,
+        )
         for pattern in skip_patterns
     )
 
@@ -192,11 +217,17 @@ def _relative_segments(
         try:
             return md_file.relative_to(base).parts
         except ValueError:
+            pass
+        try:  # one of the two may have been given through a link
+            return md_file.resolve().relative_to(base.resolve()).parts
+        except ValueError:
             continue
     return (md_file.name,)
 
 
-def _matches_segment_run(rel_parts: Tuple[str, ...], pattern: str) -> bool:
+def _matches_segment_run(
+    rel_parts: Tuple[str, ...], pattern: str, root_width: int = 0
+) -> bool:
     """Match a skip pattern against contiguous runs of relative path segments.
 
     (#181) ``Path.match`` is right-anchored, so a directory pattern such as
@@ -211,38 +242,44 @@ def _matches_segment_run(rel_parts: Tuple[str, ...], pattern: str) -> bool:
     ``archive/*`` excludes the whole subtree under any ``archive/``
     directory, while ``reviews/*.md`` only excludes entries whose own name
     matches ``*.md`` directly inside a ``reviews/`` directory — it does NOT
-    become recursive. A trailing ``/**`` explicitly matches everything at
-    any depth below the preceding segments.
+    become recursive. ``drafts/`` and ``drafts/**`` mean the same as
+    ``drafts/*``: everything below that folder.
+
+    A pattern without a slash, such as ``draft*``, is about file names, so it
+    never matches a folder.
+
+    ``root_width`` is given for the patterns that every project starts with, and
+    for a folder that the user named. The first ``root_width`` segments are the
+    scan folder itself. A match that covers all of it is ignored: a project that
+    keeps its documents in ``archive`` wants them read. ``docs/*/*`` still leaves
+    out the subfolders of ``docs``.
     """
-    normalized = pattern.replace("\\", "/").strip("/")
-    if not normalized:
+    written = pattern.replace("\\", "/")
+    pattern_parts = [part for part in written.split("/") if part not in ("", ".")]
+    if not pattern_parts:
         return False
-    pattern_parts = normalized.split("/")
-    subtree = pattern_parts[-1] == "**"
-    if subtree:
-        pattern_parts = pattern_parts[:-1]
-        if not pattern_parts:
-            return False
+    if pattern_parts[-1] == "**":
+        pattern_parts[-1] = "*"
+    elif written.endswith("/"):
+        pattern_parts.append("*")
+    if len(pattern_parts) == 1:
+        return fnmatch(rel_parts[-1], pattern_parts[0])
     width = len(pattern_parts)
-    if width == 0 or width > len(rel_parts):
-        return False
-    for start in range(len(rel_parts) - width + 1):
+    for start in range(max(root_width - width + 1, 0), len(rel_parts) - width + 1):
+        below_root = pattern_parts[max(root_width - start, 0):]
+        if start < root_width and below_root == ["*"]:
+            continue
         window = rel_parts[start:start + width]
         if all(
             fnmatch(segment, pattern_segment)
             for segment, pattern_segment in zip(window, pattern_parts)
         ):
-            if subtree:
-                # `dir/**` means strictly BELOW dir: the matched run must
-                # leave at least one segment (the file) after it.
-                if start + width < len(rel_parts):
-                    return True
-                continue
             return True
     return False
 
 
-def _is_transient_markdown_candidate(path: Path) -> bool:
+def is_transient_markdown(path: Path) -> bool:
+    """Whether a scan leaves out this file as an editor's temporary file."""
     name = path.name
     return name.startswith(".") or name.startswith("#") or name.endswith("~")
 
@@ -415,7 +452,11 @@ def load_documents(
     # Track B rename should preserve this behavior.
     documents: Dict[str, DocumentData] = {}
     duplicate_ids: Dict[str, List[Path]] = {}
-    for doc in _separate_filename_ids(loaded):
+    separated = _separate_filename_ids(loaded)
+    final_ids = {doc.filepath: doc.id for doc in separated}
+    for issue in issues:
+        issue.doc_id = final_ids.get(issue.path, issue.doc_id)
+    for doc in separated:
         kept = documents.setdefault(doc.id, doc)
         if kept is not doc:
             duplicate_ids.setdefault(doc.id, [kept.filepath]).append(doc.filepath)
@@ -447,13 +488,18 @@ def _separate_filename_ids(docs: List[DocumentData]) -> List[DocumentData]:
     from ontos.core.curation import generate_unique_ids
     from ontos.core.frontmatter import normalize_aliases
 
-    folder = unclear[0].filepath.resolve().parent
+    resolved = {doc.filepath: doc.filepath.resolve() for doc in docs}
     try:
+        folder = Path(os.path.commonpath([path.parent for path in resolved.values()]))
         root = find_project_root(folder).resolve()
     except FileNotFoundError:
         root = folder
+    except ValueError:  # files on different Windows drives
+        root = None
     relative = {
-        doc.filepath: Path(os.path.relpath(doc.filepath.resolve(), root))
+        doc.filepath: (
+            resolved[doc.filepath].relative_to(root) if root else resolved[doc.filepath]
+        )
         for doc in unclear
     }
     new_ids = generate_unique_ids(
@@ -469,6 +515,37 @@ def _separate_filename_ids(docs: List[DocumentData]) -> List[DocumentData]:
             )
         separated.append(doc)
     return separated
+
+
+def lost_file_name_id(
+    documents: Dict[str, DocumentData], written: Dict[Path, str]
+) -> Optional[Tuple[Path, str, str]]:
+    """Find a document that would lose an ID in use if headers got the ``written`` IDs.
+
+    A file without an ``id`` is ``api_index`` only while another one is ``index``.
+    Returns the file, its ID and the reason.
+    """
+    after = _separate_filename_ids([
+        replace(doc, id=written[doc.filepath], frontmatter={"id": written[doc.filepath]})
+        if doc.filepath in written
+        else doc if _has_explicit_id(doc) else replace(doc, id=doc.filepath.stem)
+        for doc in documents.values()
+    ])
+    for old_id, doc in zip(documents, after):
+        if doc.id == old_id or doc.filepath in written:
+            continue
+        # Only ASCII letters continue an ID: Korean text puts particles right after it.
+        mention = re.compile(rf"(?<![\w-]){re.escape(old_id)}(?![\w-])", re.ASCII)
+        for user in documents.values():
+            if old_id in [
+                *user.depends_on, *user.impacts, *user.describes
+            ] or (old_id in user.content and mention.search(user.content)):
+                return doc.filepath, old_id, (
+                    f"{doc.filepath} has no id in its header. Its ID would change "
+                    f"from '{old_id}' to '{doc.id}', but {user.filepath} refers to "
+                    f"'{old_id}'."
+                )
+    return None
 
 
 def load_document(

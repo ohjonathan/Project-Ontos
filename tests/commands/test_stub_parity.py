@@ -120,3 +120,34 @@ def test_stub_invalid_id_uses_canonical_copy_and_user_error_code():
 
     assert str(cli_error.value) == str(canonical.value)
     assert cli_error.value.code == "E_USER_INPUT"
+
+
+@pytest.mark.parametrize(
+    "stub_id, target, code",
+    [
+        ("setup", "docs/new.md", "E_DUPLICATE_ID"),  # from a file name
+        ("home", "docs/new.md", "E_DUPLICATE_ID"),  # from a header
+        ("fresh", "docs/setup.md", "E_FILE_EXISTS"),
+    ],
+)
+def test_stub_never_replaces_a_file_or_reuses_an_id(
+    tmp_path, monkeypatch, stub_id, target, code
+):
+    from ontos.commands.stub import StubOptions, stub_command
+    from ontos.core.errors import OntosUserError
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (tmp_path / ".ontos.toml").write_text("[ontos]\nversion = '3.0'\n", encoding="utf-8")
+    (docs / "setup.md").write_text("# Setup\n", encoding="utf-8")
+    (docs / "home.md").write_text("---\nid: home\ntype: atom\n---\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(OntosUserError) as caught:
+        stub_command(
+            StubOptions(goal="Goal", doc_type="atom", id=stub_id, output=Path(target))
+        )
+
+    assert caught.value.code == code
+    assert not (docs / "new.md").exists()
+    assert (docs / "setup.md").read_text(encoding="utf-8") == "# Setup\n"

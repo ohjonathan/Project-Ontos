@@ -1,5 +1,6 @@
 """Native scaffold command implementation."""
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -17,15 +18,19 @@ from ontos.core.frontmatter_edit import (
     read_header,
     read_utf8_for_mutation,
 )
+from ontos.core.schema import DOCUMENT_ID_PATTERN, validate_document_id
 from ontos.io.config import load_project_config
 from ontos.io.files import (
     find_project_root,
     is_document_only_with_id,
-    load_documents,
+    lost_file_name_id,
     scan_documents,
 )
-from ontos.io.scan_scope import ScanScope, collect_scoped_documents, resolve_scan_scope
-from ontos.io.yaml import parse_frontmatter_content
+from ontos.io.scan_scope import (
+    collect_scoped_documents,
+    load_all_documents,
+    resolve_scan_scope,
+)
 from ontos.ui.json_output import ExitCode
 from ontos.ui.output import OutputHandler
 
@@ -53,6 +58,7 @@ class ScaffoldOptions:
     scope: Optional[str] = None
     repo_root: Optional[Path] = None
     runtime_failures: List[str] = field(default_factory=list)
+    changed: List[Path] = field(default_factory=list)  # filled in by the run
 
 
 @dataclass(frozen=True)
@@ -121,6 +127,7 @@ def _find_untagged_files_with_failures(
                         [path.resolve()],
                         skip_patterns=skip_patterns,
                         workspace_root=root,
+                        exclude_transient=True,
                     )
                 )
             except Exception as exc:
@@ -139,9 +146,11 @@ def _find_untagged_files_with_failures(
         rel_path = path.relative_to(root) if path.is_relative_to(root) else path
 
         # Skip hidden directories except .ontos and .ontos-internal
-        if any(part.startswith('.') for part in rel_path.parts[:-1]):
-            if '.ontos' not in str(path):
-                continue
+        if any(
+            part.startswith('.') and part not in ('.ontos', '.ontos-internal')
+            for part in rel_path.parts[:-1]
+        ):
+            continue
 
         # Skip DEFAULT_IGNORES directories (safety: prevents modifying dependency files)
         if any(ignore in rel_path.parts for ignore in DEFAULT_IGNORES):
@@ -156,7 +165,10 @@ def _find_untagged_files_with_failures(
 
         try:
             content = read_utf8_for_mutation(path)
-            if content.strip("\ufeff \t\r\n") and "id" not in read_header(content):
+            header = read_header(content)
+            if "id" in header:
+                validate_document_id(header["id"])
+            elif content.strip("\ufeff \t\r\n"):
                 untagged.append(path)
         except OSError as exc:
             failures.append(ScaffoldFailure(f"{rel_path}: {exc}", ExitCode.INTERNAL))
@@ -199,7 +211,7 @@ def _scaffold_file_with_failure(
             content, create_scaffold(path, content, doc_id)
         )
         if not dry_run:
-            ctx.buffer_write(path, new_content)
+            ctx.buffer_write(path, new_content, expected=content)
         return True, dict(read_header(new_content)), None
     except OSError as exc:
         return False, None, ScaffoldFailure(str(exc), ExitCode.INTERNAL)
@@ -209,27 +221,66 @@ def _scaffold_file_with_failure(
         return False, None, ScaffoldFailure(str(exc), ExitCode.INTERNAL)
 
 
-def _choose_ids(root: Path, untagged: List[Path]) -> Dict[Path, str]:
-    """Choose an ID for every file that no other document in the project has."""
+def _choose_ids(
+    root: Path, untagged: List[Path]
+) -> Tuple[Dict[Path, str], List[ScaffoldFailure]]:
+    """Choose an ID for every file that no other document in the project has.
+
+    Leaves out files whose new ID would take away the one another file has now.
+    """
     config = load_project_config(repo_root=root)
-    documents = load_documents(
-        collect_scoped_documents(
-            root,
-            config,
-            ScanScope.LIBRARY,
-            base_skip_patterns=config.scanning.skip_patterns,
-        ),
-        parse_frontmatter_content,
-    ).documents
+    everything = load_all_documents(root, config)
+    shown = load_all_documents(
+        root, config, resolve_scan_scope(None, config.scanning.default_scope)
+    )
+    pending = set(untagged)
+    used = {doc_id for doc_id, doc in everything.items() if "id" in doc.frontmatter}
+    # Other documents may already refer to the ID that the map shows for a file
+    # without a header, so it stays unless a header has it or it is not valid.
+    ids = {}
+    for doc_id, doc in [*shown.items(), *everything.items()]:
+        path = doc.filepath
+        if path in pending and path not in ids and doc_id not in used:
+            if DOCUMENT_ID_PATTERN.fullmatch(doc_id):
+                ids[path] = doc_id
+                used.add(doc_id)
     relative = {
         path: path.relative_to(root) if path.is_relative_to(root) else path
         for path in untagged
+        if path not in ids
     }
-    ids = generate_unique_ids(
-        relative.values(),
-        taken=[doc.id for doc in documents.values() if doc.filepath not in relative],
-    )
-    return {path: ids[relative[path]] for path in untagged}
+    new_ids = generate_unique_ids(relative.values(), taken={*everything, *used})
+    ids.update((path, new_ids[relative[path]]) for path in relative)
+    failures = []
+    while True:
+        lost = lost_file_name_id(shown, ids)
+        if lost is None:
+            return ids, failures
+        path, lost_id, reason = lost
+        reason = reason.replace(f"{root}{os.sep}", "")
+        same_name = [other for other in ids if other.stem == path.stem]
+        if not same_name:
+            raise ValueError(f"{reason} Add `id: {lost_id}` to its header first.")
+        for other in same_name:
+            del ids[other]
+        failures.append(
+            ScaffoldFailure(
+                f"{reason} Files with that name were left as they are. Scaffold them "
+                f"in one run, or add `id: {lost_id}` to its header.",
+                ExitCode.USAGE,
+            )
+        )
+
+
+def _stop(
+    options: ScaffoldOptions, output: OutputHandler, exc: Exception
+) -> Tuple[int, str]:
+    """Report why nothing was scaffolded."""
+    options.runtime_failures.append(str(exc))
+    if not options.quiet:
+        output.error(str(exc))
+    usage = isinstance(exc, (ConfigError, FileNotFoundError, ValueError))
+    return int(ExitCode.USAGE if usage else ExitCode.INTERNAL), str(exc)
 
 
 def scaffold_file(
@@ -261,12 +312,8 @@ def _run_scaffold_command(options: ScaffoldOptions) -> Tuple[int, str]:
             if options.repo_root is not None
             else find_project_root()
         )
-    except FileNotFoundError as exc:
-        options.runtime_failures.append(str(exc))
-        return int(ExitCode.USAGE), str(exc)
     except OSError as exc:
-        options.runtime_failures.append(str(exc))
-        return int(ExitCode.INTERNAL), str(exc)
+        return _stop(options, output, exc)
 
     untagged, discovery_failures = _find_untagged_files_with_failures(
         options.paths,
@@ -296,20 +343,13 @@ def _run_scaffold_command(options: ScaffoldOptions) -> Tuple[int, str]:
     # 2. Process each file
     try:
         ctx = SessionContext.from_repo(root)
-        ids = _choose_ids(root.resolve(), untagged)
-    except (ConfigError, FileNotFoundError, ValueError) as exc:
-        options.runtime_failures.append(str(exc))
-        return int(ExitCode.USAGE), str(exc)
-    except OSError as exc:
-        options.runtime_failures.append(str(exc))
-        return int(ExitCode.INTERNAL), str(exc)
+        ids, clashes = _choose_ids(root.resolve(), untagged)
     except Exception as exc:
-        options.runtime_failures.append(str(exc))
-        return int(ExitCode.INTERNAL), str(exc)
-    success_count = 0
-    failures: List[ScaffoldFailure] = list(discovery_failures)
+        return _stop(options, output, exc)
+    changed: List[Path] = []
+    failures: List[ScaffoldFailure] = [*discovery_failures, *clashes]
 
-    for path in untagged:
+    for path in ids:
         try:
             rel_path = path.relative_to(root)
         except ValueError:
@@ -325,7 +365,7 @@ def _run_scaffold_command(options: ScaffoldOptions) -> Tuple[int, str]:
                     print(f"    id: {fm.get('id')}")
                     print(f"    type: {fm.get('type')}")
                     print(f"    status: {fm.get('status')}")
-                success_count += 1
+                changed.append(path)
             else:
                 failure = failure or ScaffoldFailure("unknown error", ExitCode.INTERNAL)
                 failure = ScaffoldFailure(
@@ -339,8 +379,7 @@ def _run_scaffold_command(options: ScaffoldOptions) -> Tuple[int, str]:
                 path, ctx, dry_run=False, doc_id=ids[path]
             )
             if success:
-                output.success(f"Scaffolded: {rel_path}")
-                success_count += 1
+                changed.append(path)
             else:
                 failure = failure or ScaffoldFailure("unknown error", ExitCode.INTERNAL)
                 failure = ScaffoldFailure(
@@ -354,11 +393,16 @@ def _run_scaffold_command(options: ScaffoldOptions) -> Tuple[int, str]:
         try:
             ctx.commit()
         except Exception as exc:
-            output.error(f"Failed to commit scaffold changes: {exc}")
+            changed = []
+            output.error(f"No file was scaffolded: {exc}")
             failures.append(
                 ScaffoldFailure(f"commit: {exc}", ExitCode.INTERNAL)
             )
+        for path in changed:
+            shown = path.relative_to(root) if path.is_relative_to(root) else path
+            output.success(f"Scaffolded: {shown}")
 
+    options.changed = changed
     options.runtime_failures.extend(failure.message for failure in failures)
 
     # 4. Summary
@@ -369,13 +413,13 @@ def _run_scaffold_command(options: ScaffoldOptions) -> Tuple[int, str]:
             for failure in failures:
                 output.error(f"Failed: {failure.message}")
         exit_code = _failure_exit_code(failures)
-        return exit_code, f"Dry run: {success_count} files would be scaffolded"
+        return exit_code, f"Dry run: {len(changed)} files would be scaffolded"
     else:
         if not options.quiet:
-            output.success(f"Scaffolded {success_count}/{len(untagged)} files")
+            output.success(f"Scaffolded {len(changed)}/{len(untagged)} files")
             for failure in failures:
                 output.error(f"Failed: {failure.message}")
-        return _failure_exit_code(failures), f"Processed {success_count} files"
+        return _failure_exit_code(failures), f"Processed {len(changed)} files"
 
 
 def scaffold_command(options: ScaffoldOptions) -> int:

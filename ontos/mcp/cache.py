@@ -4,14 +4,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 import threading
 import time
 from typing import Any, Callable, Dict, Optional, Set, Tuple
 
+from ontos.core.config import OntosConfig
+from ontos.core.errors import OntosUserError
 from ontos.core.graph import calculate_depths
 from ontos.core.snapshot import DocumentSnapshot
 from ontos.io.concepts import concept_vocabulary_paths
+from ontos.io.config import load_project_config
 from ontos.io.scan_scope import collect_scoped_documents, resolve_scan_scope
 from ontos.io.snapshot import create_snapshot
 from ontos.mcp.tools import CanonicalSnapshotView, build_canonical_snapshot_view
@@ -45,6 +49,14 @@ class SnapshotCacheView:
     canonical_view: CanonicalSnapshotView
     snapshot_revision: int
     last_indexed: datetime
+
+
+def current_config(workspace_root: Path) -> OntosConfig:
+    """Read the config again: it may have changed since the server started."""
+    try:
+        return load_project_config(repo_root=workspace_root)
+    except Exception as exc:
+        raise OntosUserError(f"Config error: {exc}", code="E_CONFIG_ERROR") from exc
 
 
 class SnapshotCache:
@@ -136,6 +148,10 @@ class SnapshotCache:
         self._publish_state(self._materialize_state(snapshot, revision))
 
     def _build_replacement_state(self, revision: int) -> SnapshotCacheState:
+        # Taken before the files are read: the next call then notices a change
+        # that is saved meanwhile.
+        inputs = self._validation_input_fingerprints()
+        config = current_config(self.workspace_root)
         snapshot = create_snapshot(
             root=self.workspace_root,
             include_content=True,
@@ -143,7 +159,10 @@ class SnapshotCache:
             git_commit_provider=self._git_commit_provider,
             scope=None,
         )
-        return self._materialize_state(snapshot, revision)
+        state = self._materialize_state(snapshot, revision)
+        state.fingerprints.update(inputs)
+        self.config = config
+        return state
 
     def _materialize_state(self, snapshot: DocumentSnapshot, revision: int) -> SnapshotCacheState:
         tracked_doc_keys: Set[str] = set()
@@ -249,13 +268,26 @@ class SnapshotCache:
                 rel_target = resolved_target.relative_to(self.workspace_root).as_posix()
                 fingerprints[f"path::{rel_target}"] = self._stat_fingerprint(resolved_target)
 
+            # A dependency that is not an ID may be a file, now or later. Only
+            # whether it is there matters.
+            for dep in doc.depends_on:
+                if dep not in snapshot.documents:
+                    for folder in (self.workspace_root, doc.filepath.parent):
+                        path = folder / dep
+                        fingerprints[f"dependency::{path}"] = (
+                            (0, 0) if os.path.exists(path) else None
+                        )
+
         return fingerprints
 
     def _validation_input_fingerprints(self) -> Dict[str, Fingerprint]:
-        """Fingerprint non-document files that change snapshot validation."""
+        """Fingerprint other files that change what a snapshot contains."""
         fingerprints: Dict[str, Fingerprint] = {}
-        for path in concept_vocabulary_paths(self.workspace_root):
-            relative = path.resolve(strict=False).relative_to(self.workspace_root)
+        for path in (
+            self.workspace_root / ".ontos.toml",
+            *concept_vocabulary_paths(self.workspace_root),
+        ):
+            relative = path.relative_to(self.workspace_root)
             fingerprints[f"validation-input::{relative.as_posix()}"] = (
                 self._stat_fingerprint(path)
             )

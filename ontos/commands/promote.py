@@ -17,9 +17,14 @@ from ontos.core.curation import (
     promote_to_full,
     level_marker,
 )
-from ontos.core.context import SessionContext
+from ontos.core.context import FileChangedError, SessionContext
 from ontos.io.config import load_project_config
-from ontos.io.files import find_project_root, load_documents, load_frontmatter
+from ontos.io.files import (
+    find_project_root,
+    load_document,
+    load_documents,
+    load_frontmatter,
+)
 from ontos.io.scan_scope import collect_scoped_documents, resolve_scan_scope
 from ontos.io.yaml import parse_frontmatter_content
 from ontos.ui.output import OutputHandler
@@ -129,6 +134,10 @@ def apply_promotion(
     """Apply promotion to a document."""
     try:
         content = read_utf8_for_mutation(filepath)
+        if load_document(filepath, parse_frontmatter_content).frontmatter != frontmatter:
+            raise FileChangedError(
+                filepath, "It was left as it is; run the command again."
+            )
         new_fm, summary_seed = promote_to_full(
             frontmatter,
             depends_on=depends_on,
@@ -142,10 +151,9 @@ def apply_promotion(
         }
         new_content = patch_frontmatter_fields(content, updates)
         
-        ctx.buffer_write(filepath, new_content)
-        output.success(f"Promoted: {frontmatter.get('id')} → Level 2")
+        ctx.buffer_write(filepath, new_content, expected=content)
         return True
-    except InvalidDocumentEncodingError:
+    except (FileChangedError, InvalidDocumentEncodingError):
         raise
     except Exception as e:
         output.error(f"Failed to promote {filepath}: {e}")
@@ -167,20 +175,20 @@ def _run_promote_command(options: PromoteOptions) -> Tuple[int, str]:
         files = [root / f if not f.is_absolute() else f for f in options.files]
     else:
         # Scan by configured scope.
+        from ontos.core.curation import load_ontosignore
         try:
             config = load_project_config(repo_root=root)
+            ignore_patterns = load_ontosignore(root)
         except ConfigError as exc:
             return 2, f"Config error: {exc}"
         except Exception as exc:
             return 5, f"Config error: {exc}"
         effective_scope = resolve_scan_scope(options.scope, config.scanning.default_scope)
-        from ontos.core.curation import load_ontosignore
-        ignore_patterns = load_ontosignore(root)
         files = collect_scoped_documents(
             root,
             config,
             effective_scope,
-            base_skip_patterns=ignore_patterns,
+            base_skip_patterns=[*config.scanning.skip_patterns, *ignore_patterns],
         )
 
     # 2. Extract info and filter promotable using canonical loader
@@ -224,7 +232,7 @@ def _run_promote_command(options: PromoteOptions) -> Tuple[int, str]:
                     rel = f # Fallback to absolute if not under root
                 marker = level_marker(info.level)
                 ready = "✓ ready" if info.promotable else "○ needs work"
-                print(f"  {marker} {fm.get('id'):<30} {ready}")
+                print(f"  {marker} {fm.get('id') or rel.as_posix():<30} {ready}")
                 if not info.promotable:
                     for blocker in info.promotion_blockers[:2]:
                         print(f"      → {blocker}")
@@ -261,15 +269,28 @@ def _run_promote_command(options: PromoteOptions) -> Tuple[int, str]:
         if success_count > 0:
             try:
                 ctx.commit()
+            except FileChangedError:
+                raise
             except Exception as exc:
                 output.error(f"Failed to commit promoted documents: {exc}")
                 return 5, f"Commit failed: {exc}"
+            for _, fm, _ in ready_docs:
+                output.success(f"Promoted: {fm.get('id')} → Level 2")
         return 0, f"Promoted {success_count} documents"
 
     # 5. Interactive Mode
     output.info(f"Found {len(promotable)} document(s) at L0/L1")
-    for f, fm, info in promotable:
-        doc_id = fm.get('id', 'unknown')
+    for f, _, _ in promotable:
+        # It may have been edited during the questions about earlier documents.
+        try:
+            fm = load_document(f, parse_frontmatter_content).frontmatter
+        except (OSError, ValueError) as exc:
+            output.warning(f"Skipping {f}: {exc}")
+            continue
+        info = get_curation_info(fm)
+        if info.level >= CurationLevel.FULL:
+            continue
+        doc_id = fm.get('id') or f.name
         doc_type = fm.get('type', 'unknown')
         
         print(f"\n{'='*60}")
@@ -328,17 +349,19 @@ def _run_promote_command(options: PromoteOptions) -> Tuple[int, str]:
         except InvalidDocumentEncodingError as exc:
             output.error(str(exc))
             return 5, str(exc)
-        if promoted:
-            success_count += 1
-        else:
+        if not promoted:
             return 5, f"Failed to promote {f}"
-
-    if success_count > 0:
+        # Write now, so a later question cannot cost the answers so far.
         try:
             ctx.commit()
+        except FileChangedError:
+            raise
         except Exception as exc:
-            output.error(f"Failed to commit promoted documents: {exc}")
+            output.error(f"Failed to write {f}: {exc}")
             return 5, f"Commit failed: {exc}"
+        output.success(f"Promoted: {doc_id} → Level 2")
+        success_count += 1
+
     if success_count > 0:
         output.success(f"Promoted {success_count} document(s) to Level 2")
     return 0, f"Promoted {success_count} documents"

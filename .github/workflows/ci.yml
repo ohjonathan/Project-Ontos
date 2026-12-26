@@ -83,8 +83,13 @@ jobs:
       - name: Install package
         run: python -m pip install -e ".[dev]"
 
-      - name: Run the first-hour workflow on a messy repository
-        run: python -m pytest tests/e2e tests/core/test_instruction_files.py tests/core/test_header_fields.py
+      - name: Run the tests that protect the user's files
+        run: >-
+          python -m pytest tests/e2e tests/core/test_instruction_files.py
+          tests/core/test_header_fields.py tests/core/test_rename_transaction.py
+          tests/commands/test_git_hooks_folder.py
+          tests/commands/test_map_output_safety.py
+          tests/commands/test_document_ids.py tests/test_session_context.py
 
   v5-release-gates:
     runs-on: ubuntu-latest

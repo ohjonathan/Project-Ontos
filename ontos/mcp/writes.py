@@ -36,6 +36,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+import os
 import sys
 import traceback
 from typing import Any, Callable, Dict, List, Optional
@@ -61,11 +62,13 @@ from ontos.core.locking import (
     capture_workspace_binding,
     verify_workspace_binding,
 )
-from ontos.core.schema import serialize_frontmatter
-from ontos.io.files import matches_skip_pattern
+from ontos.core.paths import is_git_internal, is_inside
+from ontos.core.schema import serialize_frontmatter, validate_document_id
+from ontos.io.files import is_transient_markdown, matches_skip_pattern
+from ontos.io.scan_scope import ScanScope, build_scope_roots, load_all_documents
 from ontos.io.yaml import parse_frontmatter_content
 from ontos.mcp._validation import resolve_workspace_slug, validate_workspace_id
-from ontos.mcp.cache import SnapshotCache
+from ontos.mcp.cache import SnapshotCache, current_config
 from ontos.mcp.locking import WorkspaceLockGuard, workspace_lock
 from ontos.mcp.schemas import (
     ToolErrorTextItem,
@@ -206,6 +209,27 @@ def _rebuild_safely(
         portfolio_index.rebuild_workspace(slug, workspace_root)
     except Exception:
         traceback.print_exc(file=sys.stderr)
+
+
+def _create_and_rebuild(
+    plan: _Preflight, portfolio_index: Any, path: Path, content: str
+) -> None:
+    """Create a new file, then rebuild the index whether or not that worked."""
+    ctx = SessionContext(
+        repo_root=plan.workspace_root,
+        config={},
+        owns_lock=False,
+        expected_workspace_binding=plan.workspace_binding,
+        external_lock_guard=plan.lock_guard,
+    )
+    try:
+        ctx.create_text_file_exclusively(path, content)
+    except FileExistsError as exc:
+        raise OntosUserError(
+            f"File already exists: {path.name}", code="E_FILE_EXISTS"
+        ) from exc
+    finally:
+        _rebuild_safely(portfolio_index, plan.slug, plan.workspace_root)
 
 
 def _commit_and_rebuild(
@@ -437,11 +461,24 @@ def _scaffold_document_impl(
             code="E_FILE_EXISTS",
         )
 
-    if matches_skip_pattern(
-        resolved,
-        cache.config.scanning.skip_patterns,
-        plan.workspace_root,
-        plan.workspace_root,
+    if is_transient_markdown(resolved):
+        raise OntosUserError(
+            "Ontos does not read files whose name starts with . or #. "
+            "Choose another name.",
+            code="E_INVALID_PATH",
+        )
+
+    config = current_config(plan.workspace_root)
+    scan_roots = [
+        root.resolve()
+        for root in build_scope_roots(plan.workspace_root, config, ScanScope.LIBRARY)
+        if is_inside(resolved, root)
+    ] or [plan.workspace_root]
+    if all(
+        matches_skip_pattern(
+            resolved, config.scanning.skip_patterns, plan.workspace_root, scan_root
+        )
+        for scan_root in scan_roots
     ):
         raise OntosUserError(
             f"{path} matches a skip pattern in .ontos.toml, so Ontos would "
@@ -451,7 +488,10 @@ def _scaffold_document_impl(
 
     # ``create_scaffold`` infers the type from the path and content. A header
     # already in ``content`` keeps its own values.
-    documents = cache.get_fresh_snapshot().documents
+    documents = {
+        **load_all_documents(plan.workspace_root, config),
+        **cache.get_fresh_snapshot().documents,
+    }
     relative = resolved.relative_to(plan.workspace_root)
     fields = create_scaffold(
         resolved,
@@ -462,34 +502,27 @@ def _scaffold_document_impl(
     try:
         document = add_header_fields(body, fields)
         header = read_header(document)
+        doc_id = validate_document_id(header.get("id"))
     except ValueError as exc:
         raise OntosUserError(
             f"The header in content is not valid: {exc}",
             code="E_INVALID_CONTENT",
         ) from exc
-    if header["id"] in documents:
+    if doc_id in documents:
         raise OntosUserError(
-            f"Another document already has the ID {header['id']}. "
+            f"Another document already has the ID {doc_id}. "
             "Give this one a different id.",
             code="E_DUPLICATE_ID",
         )
     if not document.endswith("\n"):
         document += "\n"
 
-    ctx = SessionContext(
-        repo_root=plan.workspace_root,
-        config={},
-        owns_lock=False,
-        expected_workspace_binding=plan.workspace_binding,
-        external_lock_guard=plan.lock_guard,
-    )
-    ctx.buffer_write(resolved, document)
-    _commit_and_rebuild(ctx, portfolio_index, plan.slug, plan.workspace_root)
+    _create_and_rebuild(plan, portfolio_index, resolved, document)
 
     return {
         "success": True,
         "path": resolved.relative_to(plan.workspace_root).as_posix(),
-        "id": str(header["id"]),
+        "id": doc_id,
         "type": str(header["type"]),
         "status": str(header["status"]),
         "curation_level": f"L{int(detect_curation_level(dict(header)))}",
@@ -520,19 +553,23 @@ def _log_session_impl(
 
     title_slug = slugify_title(str(title))  # addendum A2 — title slugifier
     date_str = datetime.now().strftime("%Y-%m-%d")
-    logs_dir_raw = cache.config.paths.logs_dir or "docs/logs"
+    logs_dir_raw = current_config(plan.workspace_root).paths.logs_dir or "docs/logs"
     logs_dir = Path(logs_dir_raw)
     if not logs_dir.is_absolute():
         logs_dir = plan.workspace_root / logs_dir
 
     filename = f"{date_str}_{title_slug}.md"
-    target = (logs_dir / filename).resolve(strict=False)
+    target = logs_dir.resolve() / filename  # a link in place of the log is refused
     if not target.is_relative_to(plan.workspace_root.resolve()):
         raise OntosUserError(
             "Resolved log path escapes the workspace root.",
             code="E_PATH_OUTSIDE_WORKSPACE",
         )
-    if target.exists():
+    if is_git_internal(target.relative_to(plan.workspace_root.resolve())):
+        raise OntosUserError(
+            "logs_dir must not be inside .git.", code="E_INVALID_PATH"
+        )
+    if os.path.lexists(target):
         raise OntosUserError(
             f"Log already exists: {target.relative_to(plan.workspace_root).as_posix()}",
             code="E_FILE_EXISTS",
@@ -556,15 +593,7 @@ def _log_session_impl(
     if body.strip():
         document += f"{body.rstrip()}\n"
 
-    ctx = SessionContext(
-        repo_root=plan.workspace_root,
-        config={},
-        owns_lock=False,
-        expected_workspace_binding=plan.workspace_binding,
-        external_lock_guard=plan.lock_guard,
-    )
-    ctx.buffer_write(target, document)
-    _commit_and_rebuild(ctx, portfolio_index, plan.slug, plan.workspace_root)
+    _create_and_rebuild(plan, portfolio_index, target, document)
 
     return {
         "success": True,
@@ -683,7 +712,7 @@ def _promote_document_impl(
         expected_workspace_binding=plan.workspace_binding,
         external_lock_guard=plan.lock_guard,
     )
-    ctx.buffer_write(target, document)
+    ctx.buffer_write(target, document, expected=original)
     _commit_and_rebuild(ctx, portfolio_index, plan.slug, plan.workspace_root)
 
     return {
@@ -712,4 +741,6 @@ def _resolve_inside_workspace(workspace_root: Path, raw_path: str) -> Path:
             "Path must resolve inside the workspace root.",
             code="E_PATH_OUTSIDE_WORKSPACE",
         )
+    if is_git_internal(resolved.relative_to(ws_resolved)):
+        raise OntosUserError("Path must not be inside .git.", code="E_INVALID_PATH")
     return resolved

@@ -72,6 +72,7 @@ def _run_migrate_command(options: MigrateOptions) -> Tuple[int, str]:
     from ontos.core.curation import load_ontosignore
     try:
         config = load_project_config(repo_root=root)
+        ignore_patterns = load_ontosignore(root)
     except ConfigError as exc:
         output.error(f"Config error: {exc}")
         return 2, f"Config error: {exc}"
@@ -79,12 +80,11 @@ def _run_migrate_command(options: MigrateOptions) -> Tuple[int, str]:
         output.error(f"Config error: {exc}")
         return 5, f"Config error: {exc}"
     effective_scope = resolve_scan_scope(options.scope, config.scanning.default_scope)
-    ignore_patterns = load_ontosignore(root)
     files = collect_scoped_documents(
         root,
         config,
         effective_scope,
-        base_skip_patterns=ignore_patterns,
+        base_skip_patterns=[*ignore_patterns, *config.scanning.skip_patterns],
         explicit_dirs=options.dirs,
     )
 
@@ -205,6 +205,7 @@ def _run_migrate_command(options: MigrateOptions) -> Tuple[int, str]:
     
     ctx = SessionContext.from_repo(root)
     migrated_count = 0
+    migrated: List[str] = []
     
     for f, schema in needs_migration:
         try:
@@ -225,8 +226,8 @@ def _run_migrate_command(options: MigrateOptions) -> Tuple[int, str]:
                 {"ontos_schema": new_fm["ontos_schema"]},
             )
             
-            ctx.buffer_write(f, new_content)
-            output.success(f"Migrated: {f} → ontos_schema: {schema}")
+            ctx.buffer_write(f, new_content, expected=original)
+            migrated.append(f"Migrated: {f} → ontos_schema: {schema}")
             migrated_count += 1
         except Exception as e:
             output.error(f"Error migrating {f}: {e}")
@@ -238,6 +239,8 @@ def _run_migrate_command(options: MigrateOptions) -> Tuple[int, str]:
         except Exception as exc:
             output.error(f"Failed to commit migration: {exc}")
             return 5, f"Commit failed: {exc}"
+        for line in migrated:
+            output.success(line)
 
     action = 'Would migrate' if options.dry_run else 'Migrated'
     output.info(f"\n{action} {migrated_count} file(s).")

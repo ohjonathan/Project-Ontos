@@ -7,6 +7,8 @@ subtree — including the nested ``docs/archive/logs/`` layout that
 
 from pathlib import Path
 
+import pytest
+
 from ontos.core.config import default_config
 from ontos.io.files import scan_documents
 from ontos.io.scan_scope import ScanScope, collect_scoped_documents
@@ -127,3 +129,120 @@ class TestArchiveSubtreeExclusion:
 
         names = {p.relative_to(tmp_path.resolve()).as_posix() for p in documents}
         assert names == {"docs/keep.md"}
+
+
+class TestConfiguredFolders:
+    @pytest.mark.parametrize("folder", ["archive", "archive/handbook"])
+    def test_documents_kept_inside_an_archive_folder_are_read(self, tmp_path, folder):
+        config = default_config()
+        config.paths.docs_dir = folder
+        _touch(tmp_path, f"{folder}/keep.md")
+        _touch(tmp_path, f"{folder}/guides/keep.md")
+        _touch(tmp_path, f"{folder}/archive/logs/old.md")
+
+        found = collect_scoped_documents(
+            tmp_path,
+            config,
+            ScanScope.DOCS,
+            base_skip_patterns=config.scanning.skip_patterns,
+        )
+
+        root = (tmp_path / folder).resolve()
+        assert [p.relative_to(root).as_posix() for p in found] == [
+            "guides/keep.md",
+            "keep.md",
+        ]
+
+    def test_a_pattern_without_a_slash_is_about_file_names(self, tmp_path):
+        _touch(tmp_path, "docs/draft-one.md")
+        _touch(tmp_path, "docs/drafting/keep.md")
+        _touch(tmp_path, "docs/private/secret.md")
+
+        def scan(*patterns):
+            found = scan_documents(
+                [tmp_path / "docs"], list(patterns), workspace_root=tmp_path
+            )
+            return {p.name for p in found}
+
+        assert scan("draft*") == {"keep.md", "secret.md"}
+        assert scan("private") == {"draft-one.md", "keep.md", "secret.md"}
+        assert scan("private/") == {"draft-one.md", "keep.md"}
+        assert scan("private/**") == {"draft-one.md", "keep.md"}
+
+    @pytest.mark.parametrize(
+        "pattern",
+        ["docs/drafts/*", "docs/drafts/**", "docs/drafts/", "docs/*/*", "./docs/*/"],
+    )
+    def test_a_pattern_may_name_the_scanned_folder(self, tmp_path, pattern):
+        _touch(tmp_path, "docs/keep.md")
+        _touch(tmp_path, "docs/drafts/d.md")
+        _touch(tmp_path, "docs/drafts/deep/e.md")
+
+        def scan(folder):
+            found = scan_documents(
+                [tmp_path / folder], [pattern], workspace_root=tmp_path
+            )
+            return {p.name for p in found}
+
+        assert scan("docs") == {"keep.md"}
+        assert scan("docs/drafts") == set()
+
+    @pytest.mark.parametrize("folder", ["docs", "../project/docs", "through_a_link"])
+    def test_patterns_start_from_the_project_when_a_folder_is_named(
+        self, tmp_path, folder
+    ):
+        project = tmp_path / "project"
+        _touch(project, "docs/keep.md")
+        _touch(project, "docs/drafts/d.md")
+        _touch(project, "docs/drafts/deep/e.md")
+        link = tmp_path / "through_a_link"
+        link.symlink_to(project, target_is_directory=True)
+        directory = link / "docs" if folder == "through_a_link" else Path(folder)
+
+        found = collect_scoped_documents(
+            project,
+            default_config(),
+            ScanScope.DOCS,
+            base_skip_patterns=["docs/drafts/*"],
+            explicit_dirs=[directory],
+        )
+
+        assert {p.name for p in found} == {"keep.md"}
+
+    @pytest.mark.parametrize("pattern", ["docs/drafts/*", "drafts/*", "drafts/"])
+    def test_a_folder_that_the_user_names_is_read(self, tmp_path, pattern):
+        _touch(tmp_path, "docs/drafts/d.md")
+        _touch(tmp_path, "docs/drafts/old/e.md")
+
+        found = collect_scoped_documents(
+            tmp_path,
+            default_config(),
+            ScanScope.DOCS,
+            base_skip_patterns=[pattern, "old/*"],
+            explicit_dirs=[tmp_path / "docs" / "drafts"],
+        )
+
+        assert [p.name for p in found] == ["d.md"]
+
+    @pytest.mark.parametrize("pattern", ["docs/*/*", "docs/*/", "docs/*/**"])
+    def test_a_named_folder_keeps_patterns_about_its_subfolders(self, tmp_path, pattern):
+        _touch(tmp_path, "docs/guide.md")
+        _touch(tmp_path, "docs/meetings/notes.md")
+
+        found = collect_scoped_documents(
+            tmp_path,
+            default_config(),
+            ScanScope.DOCS,
+            base_skip_patterns=[pattern],
+            explicit_dirs=[tmp_path / "docs"],
+        )
+
+        assert [p.name for p in found] == ["guide.md"]
+
+    def test_scaffold_leaves_ignored_files_alone_in_a_named_folder(self, tmp_path):
+        from ontos.commands.scaffold import find_untagged_files
+
+        _touch(tmp_path, "docs/a.md")
+        (tmp_path / ".ontosignore").write_text("docs/\n", encoding="utf-8")
+
+        assert find_untagged_files([tmp_path / "docs"], root=tmp_path) == []

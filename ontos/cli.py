@@ -66,6 +66,7 @@ def _emit_handler_result_json(
     exit_code: int,
     message: str,
     data: Optional[object] = None,
+    warnings: Optional[List[str]] = None,
     error_code: str = "E_COMMAND_FAILED",
     execution_succeeded: Optional[bool] = None,
     result_status: Optional[str] = None,
@@ -99,6 +100,7 @@ def _emit_handler_result_json(
             exit_code=exit_code,
             message=message,
             data=payload,
+            warnings=warnings,
             result_status=result_status,
             result_kind=result_kind,
             exit_category=exit_category,
@@ -111,6 +113,7 @@ def _emit_handler_result_json(
         code=error_code,
         message=message,
         data=payload,
+        warnings=warnings,
         execution_succeeded=False,
         result_status=result_status,
         result_kind=result_kind,
@@ -228,13 +231,16 @@ class _StoreWithDeprecatedShortFlag(argparse.Action):
             setattr(namespace, f"_deprecated_{self.dest}", True)
 
 
-def _add_scope_argument(parser) -> None:
+def _add_scope_argument(
+    parser,
+    help="Scan scope: docs (default) or library (includes .ontos-internal)",
+) -> None:
     """Add shared scan scope argument to a command parser."""
     parser.add_argument(
         "--scope",
         choices=["docs", "library"],
         default=None,
-        help="Scan scope: docs (default) or library (includes .ontos-internal)",
+        help=help,
     )
 
 def _register_activate(subparsers, parent):
@@ -275,7 +281,7 @@ def _register_init(subparsers, parent):
     """Register init command."""
     p = subparsers.add_parser("init", help="Initialize Ontos in a project", parents=[parent])
     p.add_argument("--force", "-f", action="store_true",
-                   help="Overwrite existing config and hooks")
+                   help="Reset config and hooks; the previous files are saved as .bak")
     p.add_argument("--skip-hooks", action="store_true",
                    help="Don't install git hooks")
     p.add_argument("--yes", "-y", action="store_true",
@@ -306,7 +312,7 @@ def _configure_map_arguments(p) -> None:
     p.add_argument("--no-cache", action="store_true",
                    help="Bypass document cache (for debugging)")
     p.add_argument("--sync-agents", action="store_true",
-                   help="Also sync AGENTS.md if it exists")
+                   help="Also update the Ontos text in AGENTS.md, if it has any")
     p.add_argument("--verbose", "-v", action="store_true",
                    help="Show full load diagnostics instead of grouped examples")
     _add_scope_argument(p)
@@ -352,7 +358,7 @@ def _register_maintain(subparsers, parent):
     """Register maintain command."""
     p = subparsers.add_parser(
         "maintain",
-        help="Run weekly maintenance tasks",
+        help="Check the project and list routine repairs (--apply makes them)",
         parents=[parent]
     )
     p.add_argument(
@@ -360,20 +366,21 @@ def _register_maintain(subparsers, parent):
         action="store_true",
         help="Show detailed output per task"
     )
-    p.add_argument(
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument(
         "--dry-run", "-n",
         action="store_true",
-        help="List file changes and tasks without running anything"
+        help="Run the checks and list file changes, but write nothing (default)"
+    )
+    mode.add_argument(
+        "--apply",
+        action="store_true",
+        help="Make the listed changes to your files and refresh the context map"
     )
     p.add_argument(
         "--fix-frontmatter-enums",
         action="store_true",
         help="Plan or apply conservative type/status enum repairs"
-    )
-    p.add_argument(
-        "--apply",
-        action="store_true",
-        help="Make the listed changes to your files (default: only list them)"
     )
     p.add_argument(
         "--skip",
@@ -643,7 +650,7 @@ def _register_agents(subparsers, parent):
     """Register agents command."""
     p = subparsers.add_parser(
         "agents",
-        help="Add or update the Ontos block in AGENTS.md and .cursorrules",
+        help="Add or update the Ontos block in AGENTS.md or .cursorrules",
         parents=[parent],
     )
     p.add_argument("--force", "-f", action="store_true",
@@ -651,10 +658,10 @@ def _register_agents(subparsers, parent):
     p.add_argument("--format", choices=["agents", "cursor"], default="agents",
                    help="Output format (default: agents)")
     p.add_argument("--all", dest="all_formats", action="store_true",
-                   help="Generate both AGENTS.md and .cursorrules")
+                   help="Add or update the block in both AGENTS.md and .cursorrules")
     p.add_argument("--output", "-o", type=Path,
                    help="Output path for AGENTS.md")
-    _add_scope_argument(p)
+    _add_scope_argument(p, "Accepted for compatibility; has no effect")
     p.set_defaults(func=_cmd_agents)
 
 
@@ -665,7 +672,7 @@ def _register_agent_export(subparsers, parent):
                    help="Accepted for compatibility; existing files are never overwritten")
     p.add_argument("--output", "-o", type=Path,
                    help="Output path")
-    _add_scope_argument(p)
+    _add_scope_argument(p, "Accepted for compatibility; has no effect")
     p.set_defaults(func=_cmd_agent_export)
 
 
@@ -679,14 +686,14 @@ def _register_export(subparsers, parent):
     export_parser.add_argument(
         "--all",
         action="store_true",
-        help="Generate AGENTS.md, .cursorrules, and CLAUDE.md in one run",
+        help="Add or update the block in AGENTS.md, .cursorrules and CLAUDE.md",
     )
     export_parser.add_argument(
         "--force", "-f",
         action="store_true",
         help="Accepted for compatibility; existing files are never overwritten",
     )
-    _add_scope_argument(export_parser)
+    _add_scope_argument(export_parser, "Accepted for compatibility; has no effect")
     export_subparsers = export_parser.add_subparsers(
         dest="export_command",
         title="export commands",
@@ -888,8 +895,8 @@ def _register_scaffold(subparsers, parent):
     """Register scaffold command."""
     p = subparsers.add_parser(
         "scaffold",
-        help="Add frontmatter to markdown files",
-        description="Add frontmatter to markdown files. Dry-run by default. Use --apply to write.",
+        help="Add missing Ontos fields to Markdown headers",
+        description="Add missing Ontos fields to Markdown headers. Dry-run by default. Use --apply to write.",
         parents=[parent]
     )
     p.add_argument(
@@ -996,8 +1003,9 @@ def _cmd_init(args) -> int:
         json_output=json_output,
     )
     if json_output:
+        stderr = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
-            io.StringIO()
+            stderr
         ):
             code, msg = _run_init_command(options)
     else:
@@ -1010,6 +1018,11 @@ def _cmd_init(args) -> int:
             exit_code=public_code,
             message=msg,
             data={"path": str(options.path)},
+            warnings=[
+                line.split(": ", 1)[1]
+                for line in stderr.getvalue().splitlines()
+                if line.startswith("Warning: ")
+            ],
             error_code=(
                 "E_INTERRUPTED"
                 if public_code == ExitCode.INTERRUPTED
@@ -2087,6 +2100,10 @@ def _cmd_hook(args) -> int:
 
 def main() -> int:
     """Main entry point for CLI."""
+    for stream in (sys.stdout, sys.stderr):
+        # A Windows pipe cannot take every character that a path or message has.
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors=stream.errors)
     argv = sys.argv[1:]
     requested_command = _first_command(argv)
     json_requested = _preparse_json(argv)

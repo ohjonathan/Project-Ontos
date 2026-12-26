@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -404,8 +405,9 @@ def run_link_diagnostics(
     file_dep_seen: Set[Tuple[str, str, str]] = set()
     for error in broken_depends_on:
         # (#134) Resolved-on-disk deps carry structured context and land in
-        # the file_dependencies bucket instead of broken_references.
-        if error.error_type in (
+        # the file_dependencies bucket instead of broken_references. A document
+        # ID outside this scope wins over a file with the same name.
+        if error.context.get("dep_value") not in external_ids and error.error_type in (
             ValidationErrorType.OUT_OF_SCOPE_DEPENDENCY,
             ValidationErrorType.EXTERNAL_FILE_DEPENDENCY,
         ):
@@ -432,6 +434,7 @@ def run_link_diagnostics(
             value = _extract_reference_value(error.message)
         if value is None:
             continue
+        files = error.context.get("candidates", []) if include_suggestions else []
         _classify_reference(
             source_doc_id=error.doc_id,
             source_path=Path(error.filepath),
@@ -445,6 +448,14 @@ def run_link_diagnostics(
             external_references=external_references,
             broken_seen=broken_seen,
             external_seen=external_seen,
+            suggestions=[
+                ReferenceSuggestion(
+                    candidate=f"./{file}",
+                    confidence=1 / len(files),
+                    reason=f"ambiguous, {len(files)} files have this name",
+                )
+                for file in files
+            ],
         )
 
     orchestrator = ValidationOrchestrator(
@@ -696,6 +707,7 @@ def _classify_reference(
     external_references: List[ExternalReference],
     broken_seen: Set[Tuple[str, str, str, Optional[int], Optional[int], Optional[str]]],
     external_seen: Set[Tuple[str, str, str, str]],
+    suggestions: Sequence[ReferenceSuggestion] = (),
 ) -> None:
     if value in active_ids:
         return
@@ -731,6 +743,7 @@ def _classify_reference(
             value=value,
             severity=severity or "error",
             location=location,
+            suggestions=list(suggestions),
         )
     )
 
@@ -743,6 +756,8 @@ def _attach_suggestions(
     index = SuggestionIndex(docs)
     memo: Dict[str, List[ReferenceSuggestion]] = {}
     for finding in broken_references:
+        if finding.suggestions:
+            continue
         if finding.value not in memo:
             memo[finding.value] = [
                 ReferenceSuggestion(candidate=candidate, confidence=confidence, reason=reason)
@@ -938,7 +953,7 @@ def _resolve_existing_workspace_path(
     current = workspace_root
     for segment in relative.parts:
         exact = current / segment
-        if exact.exists():
+        if os.path.exists(exact):  # unlike Path.exists, accepts any name
             current = exact
             continue
         try:
@@ -1015,6 +1030,7 @@ def _load_external_scope_info(
     external_paths = scan_documents(
         [external_root],
         skip_patterns=list(config.scanning.skip_patterns),
+        pattern_root=repo_root,
     )
     external_load = load_documents(external_paths, parse_frontmatter_content)
     external_ids = set(external_load.documents.keys())

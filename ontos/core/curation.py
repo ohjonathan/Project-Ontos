@@ -8,13 +8,17 @@ This module provides tiered validation for Ontos documents:
 STDLIB ONLY: This module uses only Python standard library (3.9+).
 """
 
+from collections import Counter
 from dataclasses import dataclass
 from enum import IntEnum
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple, Any
+import hashlib
 import re
+import unicodedata
 
 
+from ontos.core.config import ConfigError
 from ontos.core.types import CurationLevel
 
 
@@ -112,6 +116,9 @@ def infer_type_from_content(content: str) -> str:
     return 'unknown'
 
 
+_UNNAMED = 'unnamed_doc'
+
+
 def generate_id_from_path(filepath: Path) -> str:
     """Generate document ID from file path.
     
@@ -141,7 +148,7 @@ def _id_from_name(name: str) -> str:
     if name and name[0].isdigit():
         name = 'doc_' + name
 
-    return name or 'unnamed_doc'
+    return name or _UNNAMED
 
 
 def generate_unique_ids(
@@ -150,7 +157,9 @@ def generate_unique_ids(
     """Generate a different ID for every path, none of them in ``taken``.
 
     A file name that is not enough on its own gets as many folder names in
-    front as it takes: ``docs/api/index.md`` becomes ``api_index``.
+    front as it takes: ``docs/api/index.md`` becomes ``api_index``. Files that
+    folder names cannot tell apart get a short code made from their path, so
+    their IDs do not depend on how many such files there are.
 
     Args:
         paths: File paths relative to the project root.
@@ -162,25 +171,36 @@ def generate_unique_ids(
         same_name.setdefault(generate_id_from_path(path), []).append(path)
 
     ids: Dict[Path, str] = {}
-    for name, group in same_name.items():
-        for depth in range(1, max(len(path.parts) for path in group) + 1):
-            candidates = [
-                _id_from_name('_'.join([*path.parts[:-1], path.stem][-depth:]))
-                for path in group
-            ]
-            if len(set(candidates)) == len(group) and used.isdisjoint(candidates):
+    # A file with a name of its own keeps it, whatever the others need.
+    for name, group in sorted(same_name.items(), key=lambda item: len(item[1]) > 1):
+        remaining = group
+        # A name with no usable characters says nothing, whatever the folder.
+        depths = 1 if name == _UNNAMED else max(len(path.parts) for path in group)
+        for depth in range(1, depths + 1):
+            candidates = {
+                path: _id_from_name('_'.join([*path.parts[:-1], path.stem][-depth:]))
+                for path in remaining
+            }
+            uses = Counter(candidates.values())
+            for path, candidate in candidates.items():
+                if uses[candidate] == 1 and candidate not in used:
+                    ids[path] = candidate
+                    used.add(candidate)
+            remaining = [path for path in remaining if path not in ids]
+            if not remaining:
                 break
-        else:
-            # Folder names do not tell them apart (a-b.md next to a_b.md).
-            candidates = []
-            for _ in group:
-                candidate, number = name, 1
-                while candidate in used or candidate in candidates:
-                    number += 1
-                    candidate = f'{name}_{number}'
-                candidates.append(candidate)
-        ids.update(zip(group, candidates))
-        used.update(candidates)
+        for path in remaining:
+            # The same name can be stored in two Unicode forms.
+            text = unicodedata.normalize('NFC', path.as_posix())
+            digest = hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()
+            candidate = next(
+                candidate
+                for length in range(8, len(digest) + 1)
+                for candidate in [f'{name}_{digest[:length]}']
+                if candidate not in used
+            )
+            ids[path] = candidate
+            used.add(candidate)
     return ids
 
 
@@ -386,7 +406,7 @@ def create_scaffold(
         {'id': 'feature', 'type': 'unknown', 'status': 'scaffold', ...}
     """
     if content is None:
-        content = filepath.read_text() if filepath.exists() else ""
+        content = filepath.read_text(encoding="utf-8") if filepath.exists() else ""
     
     if doc_id is None:
         doc_id = generate_id_from_path(filepath)
@@ -494,8 +514,12 @@ def load_ontosignore(repo_root: Path) -> List[str]:
     if not ignore_file.exists():
         return []
     
+    try:
+        text = ignore_file.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{ignore_file} is not UTF-8. Save it as UTF-8.") from exc
     patterns = []
-    for line in ignore_file.read_text().split('\n'):
+    for line in text.split('\n'):
         line = line.strip()
         if line and not line.startswith('#'):
             patterns.append(line)

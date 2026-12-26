@@ -11,6 +11,7 @@ Phase 2 Decomposition - Created from Phase2-Implementation-Spec.md Section 4.3
 from __future__ import annotations
 import fnmatch
 import heapq
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Sequence, Set, Optional, Tuple, Union
@@ -202,7 +203,8 @@ def _resolve_depends_on_path(
                 doc_matches.append(resolved_doc_id)
             continue
         if explicit_path:
-            if candidate.exists():
+            # os.path, unlike Path, answers False for a name that is too long.
+            if os.path.exists(candidate):
                 return _DependencyPathResolution(
                     external_path=candidate, external_resolved=resolved
                 )
@@ -210,9 +212,11 @@ def _resolve_depends_on_path(
         # Bare-token probe: regular files only. A bare token matching a
         # directory (e.g. 'docs') stays a broken link — it is far more
         # likely a typo'd document ID than an intentional directory edge.
-        if candidate.is_file():
+        if os.path.isfile(candidate):
             identity: object = resolved
             try:
+                if raw.name not in os.listdir(candidate.parent):
+                    continue  # macOS and Windows also accept 'license' for LICENSE
                 stat_result = candidate.stat()
                 identity = (stat_result.st_dev, stat_result.st_ino)
             except (OSError, ValueError):

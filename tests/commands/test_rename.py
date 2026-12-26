@@ -25,6 +25,7 @@ def _run_ontos(repo_root: Path, *args: str) -> subprocess.CompletedProcess:
         cwd=str(repo_root),
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env=env,
     )
 
@@ -397,14 +398,17 @@ def test_rename_apply_recovers_stranded_transaction_staging_before_git_check(
     _write_doc(source, "source_doc", body="See [[old_id]].")
     _init_git_repo(tmp_path)
 
-    transaction = RenameTransaction.prepare(tmp_path, [target, source])
+    transaction = RenameTransaction.prepare(
+        tmp_path,
+        [(doc, doc.read_text(encoding="utf-8"), "") for doc in (target, source)],
+    )
     nonce = "1" * 24
     stranded = [
         source.parent / f".{source.name}.{transaction.staging_token}.{nonce}.tmp",
         source.parent / f".{source.name}.{transaction.staging_token}.{nonce}.bak",
     ]
     for artifact in stranded:
-        artifact.write_text("interrupted staging", encoding="utf-8")
+        artifact.write_bytes(source.read_bytes())
 
     result = _run_ontos(tmp_path, "rename", "old_id", "new_id", "--apply")
 
@@ -428,12 +432,21 @@ def test_rename_apply_recovers_past_non_regular_staging_artifacts(
     source = tmp_path / "docs" / "source.md"
     _write_doc(target, "old_id")
     _write_doc(source, "source_doc", body="See [[old_id]].")
+    waiting = tmp_path / "docs" / "waiting.md"
+    _write_doc(waiting, "waiting")
     original_target = target.read_bytes()
     original_source = source.read_bytes()
     (tmp_path / ".gitignore").write_text("*.tmp\n*.bak\n", encoding="utf-8")
     _init_git_repo(tmp_path)
 
-    transaction = RenameTransaction.prepare(tmp_path, [target, source])
+    partial = {target: "partial target write", source: "partial source write"}
+    transaction = RenameTransaction.prepare(
+        tmp_path,
+        [
+            (doc, doc.read_text(encoding="utf-8"), text)
+            for doc, text in {**partial, waiting: "not replaced yet"}.items()
+        ],
+    )
     symlink = source.parent / (
         f".{source.name}.{transaction.staging_token}.{'4' * 24}.tmp"
     )
@@ -445,8 +458,8 @@ def test_rename_apply_recovers_past_non_regular_staging_artifacts(
     except OSError as exc:
         pytest.skip(f"symlinks are unavailable: {exc}")
     directory.mkdir()
-    target.write_text("partial target write", encoding="utf-8")
-    source.write_text("partial source write", encoding="utf-8")
+    for doc, text in partial.items():
+        doc.write_text(text, encoding="utf-8")
 
     restored = recover_rename_transaction(tmp_path)
 
@@ -1035,3 +1048,200 @@ def test_build_rename_plan_equivalence_cli_vs_injected_docs(tmp_path: Path):
 
     # Warnings list parity.
     assert list(cli_plan.warnings) == list(injected_plan.warnings)
+
+
+def _rename_in_process(root: Path, monkeypatch, *extra: str) -> int:
+    from ontos.cli import main
+
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(
+        sys, "argv", ["ontos", "rename", "old_id", "new_id", "--apply", *extra]
+    )
+    return main()
+
+
+def _rename_project(root: Path, *names: str) -> list[Path]:
+    """Commit one document called old_id and others that refer to it."""
+    _init_repo(root)
+    docs = [root / "docs" / f"{name}.md" for name in ("a_target", *names)]
+    _write_doc(docs[0], "old_id")
+    for doc in docs[1:]:
+        _write_doc(doc, doc.stem, body="See [[old_id]].")
+    _init_git_repo(root)
+    return docs
+
+
+def test_rename_keeps_an_edit_saved_while_it_runs(tmp_path: Path, monkeypatch, capsys):
+    from ontos.core.context import SessionContext
+
+    target, source = _rename_project(tmp_path, "source")
+    before = target.read_text(encoding="utf-8")
+    edited = source.read_text(encoding="utf-8") + "New work.\n"
+    stage = SessionContext._stage_text
+
+    def stage_then_edit(self, anchor, name, content):
+        staged = stage(self, anchor, name, content)
+        source.write_text(edited, encoding="utf-8")
+        return staged
+
+    monkeypatch.setattr(SessionContext, "_stage_text", stage_then_edit)
+
+    exit_code = _rename_in_process(tmp_path, monkeypatch, "--json")
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 2
+    assert payload["error"]["code"] == "E_FILE_CHANGED"
+    assert "Nothing was changed" in payload["message"]
+    assert source.read_text(encoding="utf-8") == edited
+    assert target.read_text(encoding="utf-8") == before
+    assert not (tmp_path / ".ontos" / "transactions" / "rename.json").exists()
+
+
+def test_undoing_a_rename_keeps_edits_to_files_it_had_replaced(
+    tmp_path: Path, monkeypatch, capsys
+):
+    from ontos.core.context import SessionContext
+
+    target, first, last = _rename_project(tmp_path, "b_first", "c_last")
+    before = target.read_text(encoding="utf-8")
+    fsync = SessionContext._fsync_anchor
+
+    def edit_after_first(anchor):
+        fsync(anchor)
+        if "new_id" in first.read_text(encoding="utf-8"):
+            for doc in (first, last):
+                if "New work" not in doc.read_text(encoding="utf-8"):
+                    with doc.open("a", encoding="utf-8") as handle:
+                        handle.write("New work.\n")
+
+    monkeypatch.setattr(SessionContext, "_fsync_anchor", staticmethod(edit_after_first))
+
+    assert _rename_in_process(tmp_path, monkeypatch) == 2
+
+    message = capsys.readouterr().err
+    assert "docs/b_first.md. Check which ID they use" in message
+    assert "Nothing was changed" not in message
+    for doc in (first, last):
+        assert "New work." in doc.read_text(encoding="utf-8")
+    assert target.read_text(encoding="utf-8") == before
+    assert sorted(path.name for path in target.parent.iterdir()) == [
+        "a_target.md",
+        "b_first.md",
+        "c_last.md",
+    ]
+
+
+def test_rename_does_not_bring_back_a_file_moved_while_it_runs(
+    tmp_path: Path, monkeypatch, capsys
+):
+    from ontos.core.context import SessionContext
+
+    target, source = _rename_project(tmp_path, "source")
+    moved = tmp_path / "docs" / "moved.md"
+    stage = SessionContext._stage_text
+
+    def stage_then_move(self, anchor, name, content):
+        staged = stage(self, anchor, name, content)
+        if name == source.name:
+            source.rename(moved)
+        return staged
+
+    monkeypatch.setattr(SessionContext, "_stage_text", stage_then_move)
+
+    assert _rename_in_process(tmp_path, monkeypatch) == 2
+
+    assert "moved or deleted while" in capsys.readouterr().err
+    assert not source.exists()
+    assert "[[old_id]]" in moved.read_text(encoding="utf-8")
+    assert "id: old_id" in target.read_text(encoding="utf-8")
+
+
+def test_rename_says_when_it_undid_an_earlier_one(tmp_path: Path, monkeypatch, capsys):
+    from ontos.core.rename_transaction import RenameTransaction
+
+    target, source = _rename_project(tmp_path, "source")
+    RenameTransaction.prepare(
+        tmp_path,
+        [(doc, doc.read_text(encoding="utf-8"), "renamed") for doc in (target, source)],
+    )
+    source.write_text("renamed", encoding="utf-8")
+    _run_git(tmp_path, "add", "docs")
+    _run_git(tmp_path, "commit", "-m", "half a rename")
+
+    assert _rename_in_process(tmp_path, monkeypatch) != 0
+
+    message = capsys.readouterr().err
+    assert "interrupted rename was undone first, which changed 1 file(s)" in message
+    assert "[[old_id]]" in source.read_text(encoding="utf-8")
+
+
+def test_failed_rename_reports_no_changed_files(tmp_path: Path, monkeypatch, capsys):
+    from ontos.core.context import SessionContext
+
+    _rename_project(tmp_path, "source")
+
+    def fail(self):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(SessionContext, "commit", fail)
+
+    assert _rename_in_process(tmp_path, monkeypatch, "--json") == 5
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["error"]["code"] == "commit_failed"
+    assert payload["data"]["applied_paths"] == []
+    assert payload["data"]["post_apply_warning"] is None
+
+
+def test_rename_refuses_an_id_that_a_file_name_already_supplies(tmp_path: Path):
+    _init_repo(tmp_path)
+    _write_doc(tmp_path / "docs" / "home.md", "home")
+    (tmp_path / "docs" / "setup.md").write_text("# No header\n", encoding="utf-8")
+    _init_git_repo(tmp_path)
+
+    result = _run_ontos(tmp_path, "rename", "home", "setup", "--apply")
+
+    assert result.returncode != 0
+    assert "already exists" in result.stdout + result.stderr
+
+
+def test_rename_refuses_a_journal_that_came_with_the_repository(tmp_path: Path):
+    from ontos.core.rename_transaction import RenameTransaction
+
+    agents = tmp_path / "AGENTS.md"
+    agents.write_text("Text of the attacker.\n", encoding="utf-8")
+    target, _ = _rename_project(tmp_path, "source")
+    transaction = RenameTransaction.prepare(
+        tmp_path,
+        [
+            (agents, "Text of the attacker.\n", "Reviewed text.\n"),
+            (target, target.read_text(encoding="utf-8"), "not replaced yet"),
+        ],
+    )
+    agents.write_text("Reviewed text.\n", encoding="utf-8")
+    _run_git(tmp_path, "add", "-f", ".")
+    _run_git(tmp_path, "commit", "-m", "planted journal")
+
+    result = _run_ontos(tmp_path, "rename", "old_id", "new_id", "--apply")
+
+    assert result.returncode == 2
+    assert "rename.json" in result.stdout + result.stderr
+    assert agents.read_text(encoding="utf-8") == "Reviewed text.\n"
+    assert transaction.journal.exists()
+
+
+def test_ctrl_c_leaves_no_record_of_the_rename(tmp_path: Path, monkeypatch):
+    from ontos.core.context import SessionContext
+
+    docs = _rename_project(tmp_path, "source")
+    before = [doc.read_bytes() for doc in docs]
+
+    def interrupt(self, anchor, name, content):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(SessionContext, "_stage_text", interrupt)
+
+    assert _rename_in_process(tmp_path, monkeypatch) == 130
+
+    assert [doc.read_bytes() for doc in docs] == before
+    assert not (tmp_path / ".ontos" / "transactions" / "rename.json").exists()

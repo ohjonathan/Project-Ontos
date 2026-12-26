@@ -18,6 +18,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Callable
 
+from ontos.core.paths import is_inside
+
 
 # Branch names that should not be used as auto-slugs
 BLOCKED_BRANCH_NAMES = {'main', 'master', 'dev', 'develop', 'HEAD'}
@@ -140,10 +142,9 @@ def config_to_dict(config: OntosConfig) -> dict:
 
 
 def _validate_path(path_str: str, repo_root: Path) -> bool:
-    """Ensure path resolves within repo root."""
+    """Ensure path resolves within repo root, outside ``.git``."""
     try:
-        resolved = (repo_root / path_str).resolve()
-        return resolved.is_relative_to(repo_root)
+        return is_inside(repo_root / path_str, repo_root)
     except (ValueError, RuntimeError):
         return False
 
@@ -401,7 +402,7 @@ def dict_to_config(data: dict, repo_root: Optional[Path] = None) -> OntosConfig:
             if key in paths_section:
                 if not _validate_path(paths_section[key], repo_root):
                     raise ConfigError(
-                        f"paths.{key} must resolve within repository root"
+                        f"paths.{key} must resolve within repository root and not lead into .git"
                     )
 
     # Build config with defaults for missing fields

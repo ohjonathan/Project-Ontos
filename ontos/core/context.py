@@ -10,6 +10,7 @@ Per v2.8 implementation plan, SessionContext:
 - Uses cross-platform advisory locking to serialize commit attempts
 """
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -17,9 +18,13 @@ from enum import Enum
 import errno
 import os
 import secrets
+import signal
 import stat
+import threading
 import time
 
+from ontos.core.errors import OntosUserError
+from ontos.core.paths import is_git_internal
 from ontos.core.locking import (
     WorkspaceBinding,
     WorkspaceLockGuard,
@@ -49,6 +54,7 @@ class PendingWrite:
     path: Path
     content: Optional[str] = None  # For WRITE
     destination: Optional[Path] = None  # For MOVE
+    expected: Optional[str] = None  # For WRITE: what the file must still contain
 
 
 @dataclass
@@ -85,6 +91,32 @@ class _CommitRecord:
     backup_binding: Optional[_EntryBinding] = None
     backup_has_original: bool = False
     applied: bool = False
+    expected: Optional[str] = None
+    written: Optional[bytes] = None
+
+
+@contextmanager
+def _ignore_ctrl_c():
+    """Let an undo finish: a second Ctrl-C would leave files half changed."""
+    if threading.current_thread() is not threading.main_thread():
+        yield  # only the main thread gets KeyboardInterrupt
+        return
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous or signal.SIG_DFL)
+
+
+class FileChangedError(OntosUserError):
+    """Someone else changed a file while Ontos was about to replace it."""
+
+    def __init__(self, path: Path, outcome: str):
+        self.path = path  # before super(), which locks the fields
+        super().__init__(
+            f"{path} was edited, moved or deleted while Ontos was working. {outcome}",
+            code="E_FILE_CHANGED",
+        )
 
 
 @dataclass
@@ -153,18 +185,23 @@ class SessionContext:
         """Create a context for the repository at ``repo_root``."""
         return cls(repo_root=repo_root, config={})
 
-    def buffer_write(self, path: Path, content: str) -> None:
+    def buffer_write(
+        self, path: Path, content: str, expected: Optional[str] = None
+    ) -> None:
         """Buffer a file write for later commit.
         
         Args:
             path: Target file path.
             content: Content to write.
+            expected: Text ``content`` was made from. The commit fails, and
+                undoes everything, if the file contains anything else by then.
         """
         self._bind_existing_workspace()
         self.pending_writes.append(PendingWrite(
             operation=FileOperation.WRITE,
             path=path,
-            content=content
+            content=content,
+            expected=expected,
         ))
 
     def buffer_delete(self, path: Path) -> None:
@@ -290,6 +327,7 @@ class SessionContext:
         staged: List[_CommitRecord] = []
         anchors: Dict[Path, _DirectoryAnchor] = {}
         modified: List[Path] = []
+        finished = False
 
         def anchor_for(path: Path, *, create: bool) -> _DirectoryAnchor:
             existing = anchors.get(path.parent)
@@ -318,6 +356,8 @@ class SessionContext:
                             final_anchor=final_anchor,
                             temp_name=temp_name,
                             temp_binding=temp_binding,
+                            expected=op.expected,
+                            written=(op.content or "").encode("utf-8"),
                         )
                     )
                 elif op.operation == FileOperation.DELETE:
@@ -340,31 +380,28 @@ class SessionContext:
                             )
                         )
                 elif op.operation == FileOperation.MOVE:
+                    assert op.destination is not None
                     try:
                         source_anchor = anchor_for(op.path, create=False)
                     except FileNotFoundError:
-                        continue
+                        raise FileChangedError(op.path, "") from None
                     source_binding = self._existing_regular_binding(
                         source_anchor,
                         op.path.name,
                         "move source",
                     )
-                    if source_binding is not None:
-                        assert op.destination is not None
-                        final_anchor = anchor_for(
-                            op.destination,
-                            create=True,
+                    if source_binding is None:
+                        raise FileChangedError(op.path, "")
+                    staged.append(
+                        _CommitRecord(
+                            op.operation,
+                            op.path,
+                            destination=op.destination,
+                            final_anchor=anchor_for(op.destination, create=True),
+                            source_anchor=source_anchor,
+                            source_binding=source_binding,
                         )
-                        staged.append(
-                            _CommitRecord(
-                                op.operation,
-                                op.path,
-                                destination=op.destination,
-                                final_anchor=final_anchor,
-                                source_anchor=source_anchor,
-                                source_binding=source_binding,
-                            )
-                        )
+                    )
 
             # Phase 2: mutate entries relative to pinned parent handles. A
             # concurrent rename or symlink swap can invalidate the visible
@@ -389,6 +426,10 @@ class SessionContext:
                     raise RuntimeError(
                         f"delete source disappeared during commit: {record.path}"
                     )
+                if final_info is None and record.expected is not None:
+                    raise FileChangedError(record.path, "")
+                if final_info is not None and record.operation == FileOperation.MOVE:
+                    raise FileExistsError(f"move destination already exists: {final}")
                 if final_info is not None:
                     if record.operation == FileOperation.DELETE:
                         assert record.source_binding is not None
@@ -490,6 +531,10 @@ class SessionContext:
                         original_binding,
                         "commit recovery backup",
                     )
+                    if record.expected is not None and self._read_entry(
+                        record.final_anchor, record.backup_name
+                    ) != record.expected.encode("utf-8"):
+                        raise FileChangedError(record.path, "")
                     if record.operation == FileOperation.DELETE:
                         self._verify_entry_absent(
                             record.final_anchor,
@@ -567,37 +612,29 @@ class SessionContext:
             # lock then enters the normal rollback path instead of allowing a
             # successful commit under an orphaned advisory lock.
             self._verify_held_lock(lock_path)
-
-            for record in staged:
-                if record.backup_name is not None:
-                    try:
-                        assert record.final_anchor is not None
-                        assert record.backup_binding is not None
-                        self._verify_entry_binding(
-                            record.final_anchor,
-                            record.backup_name,
-                            record.backup_binding,
-                            "commit recovery backup",
-                        )
-                        self._unlink_entry(
-                            record.final_anchor,
-                            record.backup_name,
-                            missing_ok=True,
-                        )
-                    except OSError as exc:
-                        backup = record.final_anchor.path / record.backup_name
-                        self.warn(f"Could not remove commit backup {backup}: {exc}")
-                    else:
-                        record.backup_name = None
-                        record.backup_binding = None
-                        record.backup_has_original = False
+            finished = True
+            self._remove_backups(staged)
 
         except BaseException as e:
-            rollback_errors = self._rollback_records(staged)
+            if finished:
+                # Every file is in place. An undo could now delete a file whose
+                # backup is already gone, so only the tidying up is completed.
+                with _ignore_ctrl_c():
+                    self._remove_backups(staged)
+                raise
+            with _ignore_ctrl_c():
+                rollback_errors = self._rollback_records(staged)
             detail = f"Commit failed: {e}"
             if rollback_errors:
                 detail += "; rollback failed: " + "; ".join(rollback_errors)
             self.error(detail)
+            if isinstance(e, FileChangedError):
+                raise FileChangedError(
+                    e.path,
+                    "Not everything could be undone: " + "; ".join(rollback_errors)
+                    if rollback_errors
+                    else "Nothing was changed; run the command again.",
+                ) from None
             raise
 
         finally:
@@ -607,6 +644,10 @@ class SessionContext:
             self.pending_writes.clear()
 
         return modified
+
+    def check(self) -> None:
+        """Raise if commit() would refuse one of the buffered paths."""
+        self._prepare_operations()
 
     def _prepare_operations(self) -> List[PendingWrite]:
         """Normalize, contain, and de-duplicate buffered operations."""
@@ -642,6 +683,7 @@ class SessionContext:
                     path=path,
                     content=op.content,
                     destination=destination,
+                    expected=op.expected,
                 )
             )
 
@@ -671,6 +713,8 @@ class SessionContext:
             raise ValueError(f"{label} is outside the workspace: {path}")
         if candidate == root:
             raise ValueError(f"{label} must name a file inside the workspace: {path}")
+        if is_git_internal(candidate.relative_to(root)):
+            raise ValueError(f"{label} is inside .git: {path}")
 
         current = root
         relative = candidate.relative_to(root)
@@ -941,6 +985,15 @@ class SessionContext:
         except FileNotFoundError:
             return None
 
+    def _read_entry(self, anchor: _DirectoryAnchor, name: str) -> bytes:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        if anchor.fd is not None:
+            fd = os.open(name, flags, dir_fd=anchor.fd)
+        else:
+            fd = os.open(anchor.path / name, flags)
+        with os.fdopen(fd, "rb") as handle:
+            return handle.read()
+
     def _existing_regular_binding(
         self,
         anchor: _DirectoryAnchor,
@@ -1024,6 +1077,10 @@ class SessionContext:
                     fd = os.open(anchor.path / name, flags, creation_mode)
             except FileExistsError:
                 continue
+            except BaseException:
+                # Ctrl-C can come right after the file was created.
+                self._unlink_entry(anchor, name, missing_ok=True)
+                raise
             return fd, name
 
     def _stage_text(
@@ -1075,7 +1132,9 @@ class SessionContext:
         except BaseException:
             if fd >= 0:
                 os.close(fd)
-            if staged_binding is not None:
+            if staged_binding is None:
+                self._unlink_entry(anchor, temp_name, missing_ok=True)
+            else:
                 try:
                     self._unlink_bound_entry(
                         anchor,
@@ -1100,14 +1159,18 @@ class SessionContext:
             suffix=".bak",
         )
         try:
-            info = os.fstat(fd)
-        finally:
-            os.close(fd)
-        return backup_name, self._regular_binding(
-            info,
-            anchor.path / backup_name,
-            "commit backup reservation",
-        )
+            try:
+                info = os.fstat(fd)
+            finally:
+                os.close(fd)
+            return backup_name, self._regular_binding(
+                info,
+                anchor.path / backup_name,
+                "commit backup reservation",
+            )
+        except BaseException:
+            self._unlink_entry(anchor, backup_name, missing_ok=True)
+            raise
 
     def _staging_prefix(self, final_name: str) -> str:
         """Return the hidden staging prefix for one destination.
@@ -1197,14 +1260,48 @@ class SessionContext:
             if not missing_ok:
                 raise
 
+    def _remove_backups(self, records: List[_CommitRecord]) -> None:
+        """Remove the recovery copies of a finished commit."""
+        for record in records:
+            if record.backup_name is None:
+                continue
+            assert record.final_anchor is not None
+            assert record.backup_binding is not None
+            try:
+                if self._entry_stat(record.final_anchor, record.backup_name):
+                    self._unlink_bound_entry(
+                        record.final_anchor,
+                        record.backup_name,
+                        record.backup_binding,
+                        "commit recovery backup",
+                    )
+            except (OSError, RuntimeError) as exc:
+                backup = record.final_anchor.path / record.backup_name
+                self.warn(f"Could not remove commit backup {backup}: {exc}")
+            record.backup_name = None
+            record.backup_binding = None
+            record.backup_has_original = False
+
+    def _is_in_place(self, record: _CommitRecord) -> bool:
+        """Whether the new or moved file is already the visible one."""
+        assert record.final_anchor is not None
+        final = record.destination or record.path
+        info = self._entry_stat(record.final_anchor, final.name)
+        return info is not None and self._binding_from_stat(info) == (
+            record.source_binding if record.destination else record.temp_binding
+        )
+
     def _rollback_records(self, records: List[_CommitRecord]) -> List[str]:
         errors: List[str] = []
         for record in reversed(records):
             final = record.destination or record.path
             assert record.final_anchor is not None
             can_restore_destination = True
+            replaced_binding = None
 
-            if record.operation == FileOperation.MOVE and record.applied:
+            if record.operation == FileOperation.MOVE and (
+                record.applied or self._is_in_place(record)
+            ):
                 assert record.source_anchor is not None
                 assert record.source_binding is not None
                 try:
@@ -1225,16 +1322,31 @@ class SessionContext:
                 except (OSError, RuntimeError) as exc:
                     errors.append(f"could not restore move source {record.path}: {exc}")
                     can_restore_destination = False
-            elif record.operation == FileOperation.WRITE and record.applied:
+            elif record.operation == FileOperation.WRITE:
                 assert record.temp_binding is not None
                 try:
-                    self._unlink_bound_entry(
-                        record.final_anchor,
-                        final.name,
-                        record.temp_binding,
-                        "failed committed write",
-                    )
-                    record.applied = False
+                    # An interruption can come before the write was noted.
+                    if record.applied or self._is_in_place(record):
+                        record.temp_name = None
+                        if (
+                            self._read_entry(record.final_anchor, final.name)
+                            != record.written
+                        ):
+                            raise RuntimeError(
+                                "it was edited since, so it was left alone"
+                            )
+                        if record.backup_has_original:
+                            # The backup replaces it below in a single step, so
+                            # that the file is never missing.
+                            replaced_binding = record.temp_binding
+                        else:
+                            self._unlink_bound_entry(
+                                record.final_anchor,
+                                final.name,
+                                record.temp_binding,
+                                "failed committed write",
+                            )
+                        record.applied = False
                 except (OSError, RuntimeError) as exc:
                     errors.append(f"could not remove failed write {final}: {exc}")
                     can_restore_destination = False
@@ -1259,13 +1371,15 @@ class SessionContext:
                             record.final_anchor,
                             final.name,
                             source_binding=record.backup_binding,
-                            destination_binding=None,
+                            destination_binding=replaced_binding,
                         )
                     except (OSError, RuntimeError) as exc:
-                        errors.append(
-                            f"could not restore {final}: {exc}; recovery backup "
-                            f"preserved at {backup_path}"
+                        kept = (
+                            f"recovery backup preserved at {backup_path}"
+                            if os.path.lexists(backup_path)
+                            else "its recovery backup is gone"
                         )
+                        errors.append(f"could not restore {final}: {exc}; {kept}")
                     else:
                         record.backup_name = None
                         record.backup_binding = None
@@ -1296,7 +1410,10 @@ class SessionContext:
                     record.backup_name = None
                     record.backup_binding = None
 
-            if record.temp_name is not None:
+            # With its original still in the backup, the file may be missing. The
+            # staged version then stays too: it tells the recovery of a rename
+            # that nobody deleted the file.
+            if record.temp_name is not None and not record.backup_has_original:
                 try:
                     if record.temp_binding is None:
                         raise RuntimeError("staged write identity is unavailable")

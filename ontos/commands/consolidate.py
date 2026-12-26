@@ -1,14 +1,17 @@
 """Native consolidate command implementation."""
 
+import os
 import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Set, Tuple
 
+from ontos.commands.map import outside_project_message
 from ontos.core.config import ConfigError, WorkflowConfig
 from ontos.core.context import SessionContext
 from ontos.core.frontmatter import normalize_reference_list
+from ontos.core.paths import is_inside
 from ontos.io.files import find_project_root, load_documents
 from ontos.io.yaml import parse_frontmatter_content
 from ontos.ui.output import OutputHandler
@@ -47,7 +50,16 @@ class ConsolidateOptions:
     quiet: bool = False
     all: bool = False
     json_output: bool = False
-    selected: List[Path] = field(default_factory=list)  # filled in by the run
+    changed: List[Path] = field(default_factory=list)  # filled in by the run
+
+
+def _free_archive_path(archive_dir: Path, log: Path, planned: Set[Path]) -> Path:
+    """Choose a name in the archive that no earlier log has."""
+    candidate, number = archive_dir / log.name, 1
+    while os.path.lexists(candidate) or candidate in planned:
+        number += 1
+        candidate = archive_dir / f"{log.stem}-{number}{log.suffix}"
+    return candidate
 
 
 def find_logs_to_consolidate(options: ConsolidateOptions, logs_dir: Path, load_result=None) -> List[Tuple[Path, str, dict]]:
@@ -123,13 +135,13 @@ def append_to_decision_history(
     history_file = history_path
     if history_file.exists():
         with history_file.open("r", encoding="utf-8", newline="") as handle:
-            content = handle.read()
+            current = content = handle.read()
         if HISTORY_LEDGER_HEADER not in content:
             content = _append_canonical_history_ledger(content, output)
             if content is None:
                 return False
     else:
-        content = _MINIMAL_DECISION_HISTORY
+        current, content = None, _MINIMAL_DECISION_HISTORY
 
     impacts_str = ', '.join(impacts) if impacts else '—'
     safe_summary = summary.replace('|', '\\|')
@@ -139,7 +151,7 @@ def append_to_decision_history(
     if updated is None:
         return False
     if updated != content:
-        ctx.buffer_write(history_file, updated)
+        ctx.buffer_write(history_file, updated, expected=current)
     return True
 
 
@@ -304,7 +316,14 @@ def _run_consolidate_command(options: ConsolidateOptions) -> Tuple[int, str]:
         logs_dir,
         load_result=load_result,
     )
-    options.selected = [path for path, _, _ in logs_to_consolidate]
+    for path in (archive_logs_dir, decision_history_path):
+        if logs_to_consolidate and not is_inside(path, root):
+            message = outside_project_message(path)
+            output.error(message)
+            return 2, message
+    options.changed = [path for path, _, _ in logs_to_consolidate]
+    if logs_to_consolidate:
+        options.changed.append(decision_history_path)
     if not logs_to_consolidate:
         if not options.quiet:
             output.success("Nothing to consolidate.")
@@ -317,6 +336,7 @@ def _run_consolidate_command(options: ConsolidateOptions) -> Tuple[int, str]:
     succeeded: List[str] = []
     failed: List[Tuple[str, Path, str]] = []
     archive_dir = archive_logs_dir
+    planned: Set[Path] = set()
     
     for path, doc_id, fm in logs_to_consolidate:
         date_str = path.name[:10]
@@ -342,13 +362,8 @@ def _run_consolidate_command(options: ConsolidateOptions) -> Tuple[int, str]:
         output.detail(f"Summary: {summary}")
         output.detail(f"Impacts: {impacts or '(none)'}")
         
-        if options.dry_run:
-            output.info(f"[DRY RUN] Would archive to: {archive_dir}/{path.name}")
-            consolidated_count += 1
-            continue
-
         # Confirmation
-        if not options.all:
+        if not options.all and not options.dry_run:
             try:
                 confirm = input(f"   Archive this log? [y/N/edit]: ").strip().lower()
             except EOFError:
@@ -368,8 +383,8 @@ def _run_consolidate_command(options: ConsolidateOptions) -> Tuple[int, str]:
                 continue
 
         # Archive with per-log transactional boundary: history row and move are committed together.
-        archive_dir.mkdir(parents=True, exist_ok=True)
-        new_path = archive_dir / path.name
+        # The name is chosen after the question, which can wait for a long time.
+        new_path = _free_archive_path(archive_dir, path, planned)
         rel_archive_path = new_path.relative_to(root)
 
         try:
@@ -391,6 +406,15 @@ def _run_consolidate_command(options: ConsolidateOptions) -> Tuple[int, str]:
                 continue
 
             ctx.buffer_move(path, new_path)
+            ctx.check()
+            if options.dry_run:
+                ctx.rollback()
+                planned.add(new_path)
+                output.info(f"[DRY RUN] Would archive to: {new_path}")
+                consolidated_count += 1
+                continue
+
+            archive_dir.mkdir(parents=True, exist_ok=True)
             ctx.commit()
             output.success("Archived and recorded in decision_history.md")
             consolidated_count += 1
@@ -404,7 +428,18 @@ def _run_consolidate_command(options: ConsolidateOptions) -> Tuple[int, str]:
     action = 'Would consolidate' if options.dry_run else 'Consolidated'
     output.info(f"{action} {consolidated_count} log(s).")
 
-    if not options.dry_run and failed:
+    if failed:
+        refused = {path for _, path, _ in failed}
+        options.changed = (
+            [path for path in options.changed if path not in refused]
+            if consolidated_count
+            else []
+        )
+
+    if failed and options.dry_run:
+        return 5, f"Would fail to consolidate {len(failed)} logs: {failed[0][2]}"
+
+    if failed:
         output.warning("Consolidation completed with failures.")
         output.warning(f"Succeeded: {', '.join(succeeded) if succeeded else '(none)'}")
         for slug, failed_path, reason in failed:

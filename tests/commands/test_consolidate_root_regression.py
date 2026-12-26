@@ -660,3 +660,154 @@ def test_tracked_decision_history_template_uses_exact_canonical_ledger():
     ).read_text(encoding="utf-8")
 
     assert template.count(CANONICAL_LEDGER_SECTION) == 1
+
+
+def test_consolidate_never_replaces_an_archived_log(tmp_path, monkeypatch, capsys):
+    project_root = _write_user_project(tmp_path)
+    log_path = _write_log(project_root, 1)
+    archive = project_root / "docs" / "archive" / "logs"
+    archive.mkdir(parents=True)
+    earlier = archive / log_path.name
+    earlier.write_text("An earlier log with the same name.\n", encoding="utf-8")
+    second = archive / f"{log_path.stem}-2.md"
+    content = log_path.read_text(encoding="utf-8")
+    monkeypatch.chdir(project_root)
+    options = dict(by_age=True, days=0, all=True)
+
+    consolidate_module._run_consolidate_command(
+        consolidate_module.ConsolidateOptions(dry_run=True, **options)
+    )
+    assert second.name in "".join(capsys.readouterr())
+
+    exit_code, _ = consolidate_module._run_consolidate_command(
+        consolidate_module.ConsolidateOptions(quiet=True, **options)
+    )
+
+    assert exit_code == 0
+    assert earlier.read_text(encoding="utf-8") == "An earlier log with the same name.\n"
+    assert second.read_text(encoding="utf-8") == content
+    history = project_root / "docs" / "strategy" / "decision_history.md"
+    assert second.name in history.read_text(encoding="utf-8")
+
+
+def test_consolidate_preview_gives_each_log_its_own_name(tmp_path, monkeypatch, capsys):
+    project_root = _write_user_project(tmp_path)
+    log_path = _write_log(project_root, 1)
+    twin = log_path.with_name(f"{log_path.stem}-2.md")
+    twin.write_text(
+        log_path.read_text(encoding="utf-8").replace("id: log_01", "id: log_01_b"),
+        encoding="utf-8",
+    )
+    archive = project_root / "docs" / "archive" / "logs"
+    archive.mkdir(parents=True)
+    (archive / log_path.name).write_text("Earlier.\n", encoding="utf-8")
+    monkeypatch.chdir(project_root)
+
+    consolidate_module._run_consolidate_command(
+        consolidate_module.ConsolidateOptions(by_age=True, days=0, all=True, dry_run=True)
+    )
+
+    shown = "".join(capsys.readouterr())
+    targets = [line for line in shown.splitlines() if "Would archive to" in line]
+    assert len(set(targets)) == 2
+
+
+def test_consolidate_preview_reports_a_history_it_cannot_extend(tmp_path, monkeypatch):
+    project_root = _write_user_project(tmp_path, history_content="# My notes\n")
+    _write_log(project_root, 1)
+    monkeypatch.chdir(project_root)
+    options = dict(by_age=True, days=0, all=True, quiet=True)
+
+    preview, message = consolidate_module._run_consolidate_command(
+        consolidate_module.ConsolidateOptions(dry_run=True, **options)
+    )
+    applied, _ = consolidate_module._run_consolidate_command(
+        consolidate_module.ConsolidateOptions(**options)
+    )
+
+    assert preview == applied == 5
+    assert "decision_history.md" in message
+    assert not (project_root / "docs" / "archive").exists()
+
+
+def test_consolidate_preview_reports_a_linked_logs_folder(tmp_path, monkeypatch):
+    project_root = _write_user_project(tmp_path)
+    logs = project_root / "docs" / "logs"
+    logs.rmdir()
+    _write_log(project_root, 1, logs_dir=project_root / "journal")
+    logs.symlink_to(project_root / "journal", target_is_directory=True)
+    monkeypatch.chdir(project_root)
+    options = dict(by_age=True, days=0, all=True, quiet=True)
+
+    results = [
+        consolidate_module._run_consolidate_command(
+            consolidate_module.ConsolidateOptions(dry_run=dry_run, **options)
+        )[0]
+        for dry_run in (True, False)
+    ]
+
+    assert results == [5, 5]
+    assert len(list((project_root / "journal").glob("*.md"))) == 1
+    assert not (project_root / "docs" / "archive").exists()
+
+
+def test_consolidate_keeps_an_archive_that_appears_at_the_prompt(tmp_path, monkeypatch):
+    project_root = _write_user_project(tmp_path)
+    log_path = _write_log(project_root, 1)
+    content = log_path.read_text(encoding="utf-8")
+    archive = project_root / "docs" / "archive" / "logs"
+    archive.mkdir(parents=True)
+    monkeypatch.chdir(project_root)
+
+    def someone_else_archives(prompt):
+        (archive / log_path.name).write_text("Someone else's log.\n", encoding="utf-8")
+        return "y"
+
+    monkeypatch.setattr("builtins.input", someone_else_archives)
+    exit_code, _ = consolidate_module._run_consolidate_command(
+        consolidate_module.ConsolidateOptions(by_age=True, days=0, quiet=True)
+    )
+
+    assert exit_code == 0
+    assert (archive / log_path.name).read_text(encoding="utf-8") == "Someone else's log.\n"
+    second = archive / f"{log_path.stem}-2.md"
+    assert second.read_text(encoding="utf-8") == content
+    history = project_root / "docs" / "strategy" / "decision_history.md"
+    assert second.name in history.read_text(encoding="utf-8")
+
+
+def test_consolidate_does_not_record_a_log_moved_away_at_the_prompt(tmp_path, monkeypatch):
+    project_root = _write_user_project(tmp_path)
+    log_path = _write_log(project_root, 1)
+    moved = project_root / "docs" / "moved.md"
+    monkeypatch.chdir(project_root)
+
+    def move_it_away(prompt):
+        log_path.rename(moved)
+        return "y"
+
+    monkeypatch.setattr("builtins.input", move_it_away)
+    exit_code, _ = consolidate_module._run_consolidate_command(
+        consolidate_module.ConsolidateOptions(by_age=True, days=0, quiet=True)
+    )
+
+    assert exit_code == 5
+    assert moved.exists()
+    history = project_root / "docs" / "strategy" / "decision_history.md"
+    assert history.read_text(encoding="utf-8") == CANONICAL_HISTORY
+
+
+def test_consolidate_skips_an_archive_name_that_a_broken_link_holds(tmp_path, monkeypatch):
+    project_root = _write_user_project(tmp_path)
+    log_path = _write_log(project_root, 1)
+    archive = project_root / "docs" / "archive" / "logs"
+    archive.mkdir(parents=True)
+    (archive / log_path.name).symlink_to("missing.md")
+    monkeypatch.chdir(project_root)
+
+    exit_code, _ = consolidate_module._run_consolidate_command(
+        consolidate_module.ConsolidateOptions(by_age=True, days=0, all=True, quiet=True)
+    )
+
+    assert exit_code == 0
+    assert (archive / f"{log_path.stem}-2.md").is_file()

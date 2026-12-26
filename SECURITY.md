@@ -4,8 +4,8 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 5.0.x   | :white_check_mark: |
-| < 5.0   | :x:                |
+| 5.1.x   | :white_check_mark: |
+| < 5.1   | :x:                |
 
 Fixes go into the newest release only.
 
@@ -36,13 +36,15 @@ Project Ontos processes local markdown files via the `ontos` Python package. Key
 
 ### File System Access
 
-- The `ontos` CLI reads/writes within the project root and configured doc directories
+- The `ontos` CLI reads/writes within the project root and configured doc directories. An output path that you type yourself, such as `ontos map --output`, may be anywhere
 - No network requests are made by any CLI command. The MCP server (`ontos serve`) uses stdio transport only — it does not open network sockets or listen on any port. Communication happens exclusively through stdin/stdout with the host IDE process
-- File paths are validated against the project root — path traversal outside the repo is rejected
+- Paths that come from project settings or links are checked against the project root. Ontos refuses to write outside it
 
 ### Code in the Project
 
-- Ontos does not load or run Python files from the project it reads. Versions before 5.0.3 ran `ontos_config.py`, or `.ontos/scripts/ontos_config.py`, if the project had one
+- The `ontos` command does not load or run Python files from the project it reads. Versions before 5.1.0 ran `ontos_config.py`, or `.ontos/scripts/ontos_config.py`, if the project had one
+- `python -m ontos` is different: Python looks in the current folder first, so it runs an `ontos.py` or `ontos/` it finds there. Use the installed `ontos` command in a repository you do not trust. Git hooks that an earlier version installed fall back to `python -m ontos` when `ontos` is not on your `PATH`; `ontos init --force` renews them
+- A project can contain settings, links and a journal of an interrupted rename. Ontos does not follow these to write outside the project or into `.git`, and refuses a rename journal that Git tracks. If `.git` itself is a link, Ontos works with the repository it leads to, as Git does. Usage logging, if the project turns it on, goes to `~/.config/ontos/usage.jsonl` or to a `.jsonl` file inside the project
 
 ### YAML Parsing
 
@@ -55,9 +57,9 @@ Project Ontos processes local markdown files via the `ontos` Python package. Key
 - **Read/write mode is explicit** — `ontos serve --read-only` omits write tools. Without `--read-only`, the MCP server exposes write tools for `scaffold_document`, `log_session`, `session_end`, `promote_document`, and `rename_document`
 - **Read tools** — Read-only tools never modify workspace files, except `export_graph` with `export_to_file`, which creates a new `.json` file inside the workspace and never overwrites one
 - **Path validation** — All path parameters are validated to resolve within the workspace root. Path traversal outside the repo is rejected (`E_PATH_OUTSIDE_WORKSPACE`)
-- **Single workspace** — Each server instance is bound to one workspace at startup. Cross-workspace access is not possible
-- **Usage logging** — When `[mcp] usage_logging = true` in `.ontos.toml`, tool invocations are logged to `~/.config/ontos/usage.jsonl` (configurable). No document content is logged
-- **Optional dependency surface** — MCP mode adds `mcp>=1.2` and `pydantic>=2.0`. These are not installed with the base package
+- **Single workspace** — Each server instance is bound to one workspace at startup, and writes only there. With `--portfolio`, `project_registry`, `search` and `get_context_bundle` can also read the other projects in the portfolio index
+- **Usage logging** — When `[mcp] usage_logging = true` in `.ontos.toml`, tool invocations are logged to `~/.config/ontos/usage.jsonl` or to a `.jsonl` file inside the project. No document content is logged
+- **Optional dependency surface** — MCP mode adds the `mcp` and `pydantic` packages. These are not installed with the base package
 
 ### Best Practices for Users
 

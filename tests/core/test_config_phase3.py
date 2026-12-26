@@ -222,3 +222,11 @@ def test_allowed_external_dependency_paths_round_trips():
     assert config.validation.allowed_external_dependency_paths == [
         "apps/**", "manifests/**",
     ]
+
+
+@pytest.mark.parametrize("path", [".git/config", ".GIT/hooks", "sub/.git/x", "link/config"])
+def test_validate_path_rejects_git_internals(tmp_path, path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "link").symlink_to(".git")
+
+    assert _validate_path(path, tmp_path) is False

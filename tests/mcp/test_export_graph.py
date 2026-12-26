@@ -41,7 +41,7 @@ def test_export_graph_file_write_takes_precedence(tmp_path):
     assert written["schema_version"] == "ontos-export-v1"
 
 
-@pytest.mark.parametrize("target", ["docs/kernel.md", "package.json", ".git/new.json", "new.md"])
+@pytest.mark.parametrize("target", ["docs/kernel.md", "package.json", ".git/new.json", ".GIT/new.json", "new.md"])
 def test_export_graph_only_creates_new_json_files(tmp_path, target):
     root = create_workspace(tmp_path)
     (root / "package.json").write_text('{"name": "mine"}', encoding="utf-8")
@@ -55,3 +55,41 @@ def test_export_graph_only_creates_new_json_files(tmp_path, target):
 
     after = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
     assert after == before
+
+
+def test_export_graph_writes_dates_from_headers(tmp_path):
+    root = create_workspace(tmp_path)
+    (root / "docs/dated.md").write_text(
+        "---\nid: dated\ntype: atom\ndecision_summary: 2026-01-02\n---\n", encoding="utf-8"
+    )
+
+    tools.export_graph(build_cache(root), summary_only=False, export_to_file="new.json")
+
+    assert "2026-01-02" in json.dumps(json.loads((root / "new.json").read_text()))
+
+
+def test_a_failed_export_leaves_nothing_behind(tmp_path, monkeypatch):
+    from ontos.core import context
+
+    root = create_workspace(tmp_path)
+    cache = build_cache(root)
+
+    def failing_sync(fd):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(context.os, "fsync", failing_sync)
+    with pytest.raises(OSError, match="disk full"):
+        tools.export_graph(cache, export_to_file="new.json")
+
+    assert not (root / "new.json").exists()
+
+
+@pytest.mark.parametrize("target", ["folder.json", "docs/kernel.md/new.json"])
+def test_export_graph_names_a_target_it_cannot_create(tmp_path, target):
+    root = create_workspace(tmp_path)
+    (root / "folder.json").mkdir()
+
+    with pytest.raises(OntosUserError) as caught:
+        tools.export_graph(build_cache(root), export_to_file=target)
+
+    assert caught.value.code == "E_INVALID_PATH"

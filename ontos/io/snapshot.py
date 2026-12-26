@@ -111,5 +111,6 @@ def create_snapshot(
         validation_result=validation_result,
         git_commit=git_commit,
         ontos_version=ontos.__version__,
-        warnings=warnings
+        warnings=warnings,
+        load_result=load_result,
     )

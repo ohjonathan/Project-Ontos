@@ -691,13 +691,10 @@ def test_a3_rebuild_invoked_when_commit_raises(monkeypatch, tmp_path):
 
     portfolio = RecordingPortfolioIndex()
 
-    real_commit = SessionContext.commit
-
-    def exploding_commit(self):
-        # Simulate a mid-commit rename failure AFTER tmp staging.
+    def exploding_create(self, path, content):
         raise IOError("induced commit failure")
 
-    monkeypatch.setattr(SessionContext, "commit", exploding_commit)
+    monkeypatch.setattr(SessionContext, "create_text_file_exclusively", exploding_create)
 
     result = write_impl.scaffold_document(
         cache,
@@ -706,9 +703,6 @@ def test_a3_rebuild_invoked_when_commit_raises(monkeypatch, tmp_path):
         path="docs/should_rebuild.md",
         content="",
     )
-
-    # Restore (not strictly needed under monkeypatch).
-    SessionContext.commit = real_commit  # type: ignore[method-assign]
 
     assert result.isError is True
     # Original commit exception is surfaced — not masked by rebuild.
@@ -735,10 +729,10 @@ def test_a3_rebuild_failure_does_not_mask_original_exception(monkeypatch, tmp_pa
     portfolio = RecordingPortfolioIndex()
     portfolio.raise_on_rebuild = True
 
-    def exploding_commit(self):
+    def exploding_create(self, path, content):
         raise IOError("induced commit failure")
 
-    monkeypatch.setattr(SessionContext, "commit", exploding_commit)
+    monkeypatch.setattr(SessionContext, "create_text_file_exclusively", exploding_create)
 
     result = write_impl.scaffold_document(
         cache,
@@ -791,17 +785,17 @@ def test_failed_commit_keeps_uncommitted_edits(monkeypatch, tmp_path):
 
 
 def test_failed_commit_removes_the_new_file(monkeypatch, tmp_path):
-    from ontos.core.context import SessionContext
+    from ontos.core import context
     from ontos.mcp import writes as write_impl
 
     root = create_workspace(tmp_path)
     cache = build_cache(root)
     before = {path for path in root.rglob("*") if path.name != ".ontos.lock"}
 
-    def failing_sync(self, anchor):
+    def failing_sync(fd):
         raise IOError("disk full")
 
-    monkeypatch.setattr(SessionContext, "_fsync_anchor", failing_sync)
+    monkeypatch.setattr(context.os, "fsync", failing_sync)
 
     result = write_impl.scaffold_document(
         cache, read_only=False, path="docs/new_doc.md", content=""
@@ -855,3 +849,140 @@ def test_shared_validate_workspace_id_helper_exists_and_is_reused():
 
     # The write tools import the shared helper directly.
     assert _validation.validate_workspace_id is write_tools.validate_workspace_id
+
+
+def _error_code(result: CallToolResult) -> str:
+    assert result.isError is True
+    return result.structuredContent["error"]["error_code"]
+
+
+@pytest.mark.parametrize(
+    "path, content, code",
+    [
+        ("docs/new.md", "---\nid: kernel_doc\n---\n", "E_DUPLICATE_ID"),
+        ("docs/new.md", "---\nid: 'not valid!'\n---\n", "E_INVALID_CONTENT"),
+        ("docs/new.md", "---\nid: 2024-01-01\n---\n", "E_INVALID_CONTENT"),
+        (".git/new.md", "", "E_INVALID_PATH"),
+        (".GIT/hooks/new.md", "", "E_INVALID_PATH"),
+    ],
+)
+def test_scaffold_document_refuses_unusable_input(tmp_path, path, content, code):
+    root = create_workspace(tmp_path)
+
+    result = _call(
+        build_server(root), "scaffold_document", {"path": path, "content": content}
+    )
+
+    assert _error_code(result) == code
+    assert not (root / path).exists()
+
+
+def test_scaffold_document_never_replaces_a_file_that_just_appeared(
+    monkeypatch, tmp_path
+):
+    from ontos.mcp import writes as write_impl
+
+    root = create_workspace(tmp_path)
+    target = root / "docs" / "new.md"
+    create_scaffold = write_impl.create_scaffold
+
+    def slow_scaffold(*args, **kwargs):
+        target.write_text("Saved by someone else.\n", encoding="utf-8")
+        return create_scaffold(*args, **kwargs)
+
+    monkeypatch.setattr(write_impl, "create_scaffold", slow_scaffold)
+    result = write_impl.scaffold_document(
+        build_cache(root), read_only=False, path="docs/new.md", content=""
+    )
+
+    assert _error_code(result) == "E_FILE_EXISTS"
+    assert target.read_text(encoding="utf-8") == "Saved by someone else.\n"
+
+
+def test_write_tools_use_the_config_as_it_is_now(tmp_path):
+    root = create_workspace(tmp_path)
+    server = build_server(root)
+    config = root / ".ontos.toml"
+    original = config.read_text(encoding="utf-8")
+
+    config.write_text(
+        original.replace('"archive/*"', '"archive/*", "private/*"')
+        + '\n[paths]\nlogs_dir = "docs/sessions"\n',
+        encoding="utf-8",
+    )
+    scaffold = {"path": "docs/private/new.md", "content": ""}
+    assert _error_code(_call(server, "scaffold_document", scaffold)) == "E_INVALID_PATH"
+    log = _call(server, "log_session", {"title": "Moved logs"})
+    assert log.structuredContent["path"].startswith("docs/sessions/")
+
+    config.write_text("not toml", encoding="utf-8")
+    assert _error_code(_call(server, "scaffold_document", scaffold)) == "E_CONFIG_ERROR"
+
+
+def test_scaffold_does_not_reuse_an_id_from_another_scope(tmp_path):
+    from ontos.mcp import writes as write_impl
+
+    root = create_workspace(tmp_path)
+    internal = root / ".ontos-internal" / "foo.md"
+    internal.parent.mkdir()
+    internal.write_text("---\nid: foo\ntype: atom\n---\n", encoding="utf-8")
+    cache = build_cache(root)
+
+    def scaffold(path, content=""):
+        return write_impl.scaffold_document(
+            cache, portfolio_index=None, read_only=False, path=path, content=content
+        )
+
+    assert scaffold("docs/foo.md").structuredContent["id"] == "docs_foo"
+    refused = scaffold("docs/other.md", "---\nid: foo\n---\n# Other\n")
+    assert refused.structuredContent["error"]["error_code"] == "E_DUPLICATE_ID"
+
+
+@pytest.mark.parametrize("name", [".notes.md", "#1-plan.md"])
+def test_scaffold_refuses_a_name_that_ontos_never_reads(tmp_path, name):
+    from ontos.mcp import writes as write_impl
+
+    root = create_workspace(tmp_path)
+
+    result = write_impl.scaffold_document(
+        build_cache(root),
+        portfolio_index=None,
+        read_only=False,
+        path=f"docs/{name}",
+        content="",
+    )
+
+    assert result.structuredContent["error"]["error_code"] == "E_INVALID_PATH"
+    assert not (root / "docs" / name).exists()
+
+
+def test_log_session_does_not_write_through_a_broken_link(tmp_path):
+    from datetime import datetime
+
+    root = create_workspace(tmp_path)
+    logs = root / "docs" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    link = logs / f"{datetime.now():%Y-%m-%d}_my-work.md"
+    link.symlink_to("../../elsewhere.sh")
+
+    result = _call(
+        build_server(root),
+        "log_session",
+        {"title": "My work", "event_type": "chore", "source": "mcp", "branch": "main", "body": ""},
+    )
+
+    assert result.isError is True
+    assert "already exists" in result.content[0].text
+    assert not (root / "elsewhere.sh").exists()
+
+
+def test_scaffold_document_finds_a_duplicate_id_with_spaces(tmp_path):
+    root = create_workspace(tmp_path)
+    content = "---\nid: ' kernel_doc '\n---\n"
+
+    result = _call(
+        build_server(root), "scaffold_document", {"path": "docs/new.md", "content": content}
+    )
+
+    assert _error_code(result) == "E_DUPLICATE_ID"
+    assert not (root / "docs/new.md").exists()

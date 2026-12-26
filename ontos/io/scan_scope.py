@@ -6,10 +6,12 @@ import warnings
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from ontos.core.config import OntosConfig
-from ontos.io.files import scan_documents
+from ontos.core.types import DocumentData
+from ontos.io.files import load_documents, scan_documents
+from ontos.io.yaml import parse_frontmatter_content
 
 
 class ScanScope(str, Enum):
@@ -112,6 +114,8 @@ def collect_scoped_documents(
         plan.roots,
         skip_patterns=plan.skip_patterns,
         workspace_root=workspace_root,
+        pattern_root=repo_root,
+        named=bool(explicit_dirs),
         exclude_transient=True,
     )
     generated_map = (repo_root / config.paths.context_map).resolve(strict=False)
@@ -120,6 +124,19 @@ def collect_scoped_documents(
         for path in documents
         if path.resolve(strict=False) != generated_map
     ]
+
+
+def load_all_documents(
+    repo_root: Path, config: OntosConfig, scope: ScanScope = ScanScope.LIBRARY
+) -> Dict[str, DocumentData]:
+    """Load every document of the project, whatever the configured scope."""
+    paths = collect_scoped_documents(
+        repo_root,
+        config,
+        scope,
+        base_skip_patterns=config.scanning.skip_patterns,
+    )
+    return load_documents(paths, parse_frontmatter_content).documents
 
 
 def build_scan_scope_plan(

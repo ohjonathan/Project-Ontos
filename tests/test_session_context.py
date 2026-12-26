@@ -6,11 +6,11 @@ Tests the v2.8 refactoring deliverables:
 - Backwards compatibility (old imports reference same objects as new)
 """
 
-import fcntl
 import inspect
 from multiprocessing import Event, Process
 import os
 from pathlib import Path
+import signal
 import stat
 import tempfile
 import pytest
@@ -20,6 +20,8 @@ from ontos.core.context import SessionContext, FileOperation, PendingWrite
 
 
 def _hold_lock(lock_path: str, ready: Event, release: Event) -> None:
+    import fcntl
+
     with Path(lock_path).open("a+", encoding="utf-8") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         ready.set()
@@ -104,6 +106,7 @@ class TestSessionContext:
         assert not source.exists()
         assert not deleted.exists()
 
+    @pytest.mark.skipif(os.name == "nt", reason="the open lock file keeps the folder in place")
     def test_commit_rejects_workspace_root_replacement_after_lock(
         self,
         tmp_path,
@@ -812,6 +815,155 @@ class TestSessionContext:
         assert outside.read_text(encoding="utf-8") == "external sentinel"
         assert not list(tmp_path.glob(".*.tmp"))
 
+    @staticmethod
+    def _three_writes(root):
+        ctx = SessionContext(repo_root=root, config={})
+        docs = [root / name for name in ("a.md", "b.md", "c.md")]
+        for doc in docs:
+            doc.write_text("old", encoding="utf-8")
+            ctx.buffer_write(doc, "new", expected="old")
+        return ctx, docs
+
+    def test_interruption_after_the_last_write_deletes_nothing(
+        self, tmp_path, monkeypatch
+    ):
+        ctx, docs = self._three_writes(tmp_path)
+        real_unlink = SessionContext._unlink_entry
+        removed = []
+
+        def interrupt_second(anchor, name, *, missing_ok):  # noqa: ANN001
+            removed.append(name)
+            if len(removed) == 2:
+                raise KeyboardInterrupt
+            real_unlink(anchor, name, missing_ok=missing_ok)
+
+        monkeypatch.setattr(
+            SessionContext, "_unlink_entry", staticmethod(interrupt_second)
+        )
+
+        with pytest.raises(KeyboardInterrupt):
+            ctx.commit()
+
+        assert [doc.read_text(encoding="utf-8") for doc in docs] == ["new"] * 3
+        assert not list(tmp_path.glob(".*.bak"))
+
+    @pytest.mark.parametrize("fails", [False, True])
+    def test_missing_backup_never_costs_a_file(self, tmp_path, monkeypatch, fails):
+        ctx, docs = self._three_writes(tmp_path)
+
+        def lose_a_backup(_lock_path):  # noqa: ANN001
+            next(tmp_path.glob(".a.md.*.bak")).unlink()
+            if fails:
+                raise RuntimeError("lock was replaced")
+
+        monkeypatch.setattr(ctx, "_verify_held_lock", lose_a_backup)
+
+        if fails:
+            with pytest.raises(RuntimeError, match="lock was replaced"):
+                ctx.commit()
+            assert "its recovery backup is gone" in ctx.errors[-1]
+        else:
+            ctx.commit()
+
+        rest = "old" if fails else "new"
+        assert [doc.read_text(encoding="utf-8") for doc in docs] == ["new", rest, rest]
+
+    @pytest.fixture
+    def ctrl_c(self):
+        """Let Ctrl-C work, also if the tests were started in the background."""
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        yield
+        signal.signal(signal.SIGINT, previous)
+
+    @pytest.mark.parametrize("times", [1, 2])
+    def test_interruption_right_after_a_write_is_undone(
+        self, tmp_path, monkeypatch, ctrl_c, times
+    ):
+        ctx, docs = self._three_writes(tmp_path)
+        real_replace = os.replace
+        undo = ctx._rollback_records
+
+        def press_ctrl_c_again(records):  # noqa: ANN001
+            if times == 2:
+                signal.raise_signal(signal.SIGINT)
+            return undo(records)
+
+        monkeypatch.setattr(ctx, "_rollback_records", press_ctrl_c_again)
+
+        def replace_then_interrupt(source, target, **kwargs):  # noqa: ANN001
+            real_replace(source, target, **kwargs)
+            if str(source).endswith(".tmp") and Path(target).name == "b.md":
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr(context_module.os, "replace", replace_then_interrupt)
+
+        with pytest.raises(KeyboardInterrupt):
+            ctx.commit()
+
+        assert [doc.read_text(encoding="utf-8") for doc in docs] == ["old"] * 3
+        assert [path.name for path in tmp_path.glob(".*.*.*")] == []
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+    def test_interruption_right_after_a_move_is_undone(self, tmp_path, monkeypatch):
+        history, log = tmp_path / "history.md", tmp_path / "log.md"
+        history.write_text("old", encoding="utf-8")
+        log.write_text("a log", encoding="utf-8")
+        ctx = SessionContext(repo_root=tmp_path, config={})
+        ctx.buffer_write(history, "with the log")
+        ctx.buffer_move(log, tmp_path / "archived.md")
+        real_replace = os.replace
+
+        def replace_then_interrupt(source, target, **kwargs):  # noqa: ANN001
+            real_replace(source, target, **kwargs)
+            if Path(target).name == "archived.md":
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr(context_module.os, "replace", replace_then_interrupt)
+
+        with pytest.raises(KeyboardInterrupt):
+            ctx.commit()
+
+        assert history.read_text(encoding="utf-8") == "old"
+        assert log.read_text(encoding="utf-8") == "a log"
+        assert not (tmp_path / "archived.md").exists()
+
+    @pytest.mark.parametrize("step", ["open", "fstat", "close"])
+    def test_interruption_during_preparation_leaves_no_hidden_file(
+        self, tmp_path, monkeypatch, step
+    ):
+        if os.name == "nt" and step == "open":
+            pytest.skip("a file whose handle was lost cannot be deleted")
+        real = getattr(os, step)
+        interrupted, call = 0, 0
+        while True:
+            root = tmp_path / str(call)
+            root.mkdir()
+            ctx, docs = self._three_writes(root)
+            calls = 0
+
+            def interrupt_one_call(*args, **kwargs):  # noqa: ANN002, ANN003
+                nonlocal calls
+                result = real(*args, **kwargs)
+                calls += 1
+                if calls == call + 1:
+                    raise KeyboardInterrupt
+                return result
+
+            with monkeypatch.context() as patch:
+                patch.setattr(context_module.os, step, interrupt_one_call)
+                try:
+                    ctx.commit()
+                except (KeyboardInterrupt, OSError):  # a file closed twice
+                    interrupted += 1
+                else:
+                    if calls <= call:
+                        break
+            texts = {doc.read_text(encoding="utf-8") for doc in docs}
+            assert len(texts) == 1, call
+            assert not [p.name for p in root.glob(".*.md.*")], call
+            call += 1
+        assert interrupted > 2
+
     @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
     def test_commit_preserves_existing_file_mode(self, tmp_path):
         target = tmp_path / "doc.md"
@@ -876,6 +1028,7 @@ class TestFileLocking:
         ctx._release_lock(lock_path)
         assert ctx._lock_handle is None
 
+    @pytest.mark.skipif(os.name == "nt", reason="a folder cannot be opened as a guard")
     def test_release_lock_closes_root_guard_when_handle_close_raises(
         self,
         tmp_path,
@@ -933,6 +1086,7 @@ class TestFileLocking:
             before.st_mtime_ns,
         )
 
+    @pytest.mark.skipif(os.name == "nt", reason="an open file cannot be deleted")
     def test_acquire_lock_rejects_visible_lock_replacement(
         self,
         tmp_path,
@@ -1240,6 +1394,7 @@ class TestFileLocking:
 
     def test_acquire_lock_timeout_when_busy(self, tmp_path):
         """Lock acquisition should timeout while another process holds flock."""
+        pytest.importorskip("fcntl")
         lock_path = tmp_path / ".ontos.lock"
         ready = Event()
         release = Event()
@@ -1290,3 +1445,27 @@ class TestNewImportPaths:
         """BLOCKED_BRANCH_NAMES should work."""
         from ontos.core.config import BLOCKED_BRANCH_NAMES
         assert isinstance(BLOCKED_BRANCH_NAMES, (set, list, tuple))
+
+
+@pytest.mark.parametrize("problem", ["source is gone", "destination is taken"])
+def test_move_changes_nothing_when(tmp_path, problem):
+    from ontos.core.context import FileChangedError
+
+    history, log, archived = (tmp_path / name for name in ("a.md", "b.md", "c.md"))
+    history.write_text("old", encoding="utf-8")
+    log.write_text("a log", encoding="utf-8")
+    ctx = SessionContext(repo_root=tmp_path, config={})
+    ctx.buffer_write(history, "with the log")
+    ctx.buffer_move(log, archived)
+    if problem == "source is gone":
+        log.unlink()
+    else:
+        archived.write_text("another log", encoding="utf-8")
+
+    with pytest.raises((FileChangedError, FileExistsError)):
+        ctx.commit()
+
+    assert history.read_text(encoding="utf-8") == "old"
+    if problem == "destination is taken":
+        assert log.read_text(encoding="utf-8") == "a log"
+        assert archived.read_text(encoding="utf-8") == "another log"

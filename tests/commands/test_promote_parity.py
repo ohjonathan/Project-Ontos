@@ -115,3 +115,95 @@ def test_promote_updates_quoted_curation_key_without_duplicate(tmp_path):
     updated = target.read_text(encoding="utf-8")
     assert "'curation_level': 0" not in updated
     assert updated.count("curation_level:") == 1
+
+
+def test_promote_leaves_out_what_the_config_skips(tmp_path, monkeypatch, capsys):
+    from ontos.commands.promote import PromoteOptions, promote_command
+
+    (tmp_path / ".ontos.toml").write_text(
+        "[ontos]\nversion = '3.0'\n[scanning]\nskip_patterns = ['drafts/*']\n",
+        encoding="utf-8",
+    )
+    for name in ("docs/note.md", "docs/drafts/early.md"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"---\nid: {path.stem}\ntype: atom\nstatus: draft\n---\n", encoding="utf-8"
+        )
+    monkeypatch.chdir(tmp_path)
+
+    promote_command(PromoteOptions(check=True))
+
+    shown = "".join(capsys.readouterr())
+    assert "note" in shown
+    assert "early" not in shown
+
+
+def _two_drafts(root):
+    (root / ".ontos.toml").write_text("[ontos]\nversion = '3.0'\n", encoding="utf-8")
+    docs = [root / "docs" / name for name in ("a.md", "b.md")]
+    docs[0].parent.mkdir()
+    for doc in docs:
+        doc.write_text(
+            f"---\nid: {doc.stem}\ntype: atom\nstatus: draft\n---\n", encoding="utf-8"
+        )
+    return docs
+
+
+def test_promote_writes_each_answer_and_keeps_edits_made_meanwhile(
+    tmp_path, monkeypatch
+):
+    from ontos.commands import promote
+
+    first, second = _two_drafts(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    prompts = []
+
+    def answer(prompt=""):
+        prompts.append(prompt)
+        if len(prompts) == 3:  # the first question about the second document
+            assert "depends_on" in first.read_text(encoding="utf-8")
+            with first.open("a", encoding="utf-8") as handle:
+                handle.write("New work.\n")
+        if len(prompts) == 4:
+            raise KeyboardInterrupt
+        return "y" if "Promote" in prompt else "b"
+
+    monkeypatch.setattr("builtins.input", answer)
+
+    assert promote.promote_command(promote.PromoteOptions()) == 130
+
+    text = first.read_text(encoding="utf-8")
+    assert "depends_on" in text
+    assert text.endswith("New work.\n")
+    assert "depends_on" not in second.read_text(encoding="utf-8")
+
+
+def test_promote_uses_the_header_as_it_is_now(tmp_path, monkeypatch):
+    from ontos.commands import promote
+    from ontos.core.context import FileChangedError
+
+    first, second = _two_drafts(tmp_path)
+    third = tmp_path / "docs" / "c.md"
+    third.write_text(second.read_text().replace("id: b", "id: c"), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    finished = "---\nid: b\ntype: atom\nstatus: active\ndepends_on: [a, c]\n---\n"
+    edited = "---\nid: c\ntype: atom\nstatus: draft\ndepends_on: [b]\n---\n"
+    prompts = []
+
+    def answer(prompt=""):
+        prompts.append(prompt)
+        if len(prompts) == 1:  # while the first document waits for an answer
+            second.write_text(finished, encoding="utf-8")
+        if len(prompts) == 3:  # during the questions about the third
+            third.write_text(edited, encoding="utf-8")
+        return "y" if "Promote" in prompt else "b"
+
+    monkeypatch.setattr("builtins.input", answer)
+
+    with pytest.raises(FileChangedError, match="c.md was edited"):
+        promote.promote_command(promote.PromoteOptions())
+
+    assert "depends_on" in first.read_text(encoding="utf-8")
+    assert second.read_text(encoding="utf-8") == finished
+    assert third.read_text(encoding="utf-8") == edited

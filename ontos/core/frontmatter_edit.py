@@ -29,6 +29,12 @@ _TOP_LEVEL_FIELD_RE = re.compile(
     r'(?P<double>"(?:[^"\\]|\\.)*"))'
     r"\s*:(?P<value>.*)$"
 )
+# The first lines of a YAML, TOML or JSON header.
+_HEADER_START_RE = re.compile(
+    r"""---[ \t]*\r?\n(?:[ \t]*\#.*\n)*(["']?)[\w-]+\1[ \t]*:(?:\s|$)"""
+    r"|\+\+\+[ \t]*\r?\n"
+    r"|\{\s*\"[^\"\n]+\"[ \t]*:"
+)
 
 
 @dataclass(frozen=True)
@@ -153,7 +159,13 @@ def read_header(content: str) -> Mapping[str, Any]:
     A byte-order mark or blank lines before the header are allowed. Raises
     ``ValueError`` if the header is not valid.
     """
-    return parse_frontmatter_content(content.lstrip("\ufeff").lstrip())[0]
+    text = content.lstrip("\ufeff").lstrip()
+    if _HEADER_START_RE.match(text) and not _split_frontmatter(text).has_frontmatter:
+        raise ValueError(
+            "Its header is not YAML between two lines that contain only ---. "
+            "Repair it first."
+        )
+    return parse_frontmatter_content(text)[0]
 
 
 def add_header_fields(content: str, fields: Mapping[str, Any]) -> str:
@@ -165,8 +177,8 @@ def add_header_fields(content: str, fields: Mapping[str, Any]) -> str:
     from ontos.core.schema import serialize_frontmatter
 
     normalized = content.lstrip("\ufeff").lstrip()
+    present = read_header(content)
     if _split_frontmatter(normalized).has_frontmatter:
-        present = read_header(content)
         return patch_frontmatter_fields(
             content, {key: value for key, value in fields.items() if key not in present}
         )

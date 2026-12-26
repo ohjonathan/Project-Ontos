@@ -971,3 +971,21 @@ class TestBareRootFileDependencies:
 
         assert len(errors) == 1
         assert errors[0].error_type.value == "external_file_dependency"
+
+
+@pytest.mark.parametrize("length", [300, 5000])
+@pytest.mark.parametrize("prefix", ["", "docs/"])
+def test_a_very_long_dependency_is_only_a_broken_link(tmp_path, length, prefix):
+    from ontos.core.graph import build_graph
+
+    doc = DocumentData(
+        id="a",
+        type=DocumentType.ATOM,
+        status=DocumentStatus.ACTIVE,
+        filepath=tmp_path / "a.md",
+        frontmatter={},
+        content="",
+        depends_on=[prefix + "x" * length],
+    )
+    _, errors = build_graph({"a": doc}, workspace_root=tmp_path)
+    assert len(errors) == 1

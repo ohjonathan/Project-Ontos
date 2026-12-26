@@ -84,7 +84,7 @@ def validate_document_id(value: Any) -> str:
     """Return a valid document ID or raise a user-actionable ``ValueError``."""
     if not isinstance(value, str):
         raise ValueError(
-            f"Document id must be a string, got {type(value).__name__}: {value!r}"
+            f"Document id must be a string, got {type(value).__name__}: {value!r:.80}"
         )
     normalized = value.strip()
     if not normalized:

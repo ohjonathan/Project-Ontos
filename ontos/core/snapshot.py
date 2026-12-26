@@ -35,6 +35,7 @@ class DocumentSnapshot:
     git_commit: Optional[str] = None
     ontos_version: str = ""
     warnings: List[str] = field(default_factory=list)
+    load_result: Any = None  # DocumentLoadResult, with the files left out
 
     @property
     def by_type(self) -> Dict[str, List[DocumentData]]:

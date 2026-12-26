@@ -7,6 +7,8 @@ import json
 import re
 from datetime import datetime, timezone
 
+from ontos.core.paths import is_inside
+
 # Python 3.11+ has tomllib in stdlib; fall back to tomli for 3.9/3.10
 try:
     import tomllib
@@ -194,7 +196,7 @@ def _parse_pyproject(info: ManifestInfo) -> None:
     if tomllib is None:
         raise ImportError("tomllib or tomli is required to parse pyproject.toml")
         
-    content = info.path.read_text().strip()
+    content = info.path.read_text(encoding="utf-8").strip()
     if not content:
         # NB4: Empty file warning
         raise ValueError("file is empty")
@@ -259,7 +261,7 @@ def _parse_pyproject(info: ManifestInfo) -> None:
 
 def _parse_brewfile(info: ManifestInfo) -> None:
     """Parse Brewfile for formulae and casks."""
-    content = info.path.read_text()
+    content = info.path.read_text(encoding="utf-8")
     formulae = re.findall(r'^brew\s+["\']([^"\']+)', content, re.MULTILINE)
     casks = re.findall(r'^cask\s+["\']([^"\']+)', content, re.MULTILINE)
     mas_apps = re.findall(r'^mas\s+["\']([^"\']+)', content, re.MULTILINE)
@@ -278,7 +280,7 @@ def _parse_brewfile(info: ManifestInfo) -> None:
 
 def _parse_tool_versions(info: ManifestInfo) -> None:
     """Parse .tool-versions for runtime versions."""
-    content = info.path.read_text()
+    content = info.path.read_text(encoding="utf-8")
     runtimes = {}
     for line in content.strip().split("\n"):
         line = line.strip()
@@ -291,7 +293,7 @@ def _parse_tool_versions(info: ManifestInfo) -> None:
 
 def _parse_package_json(info: ManifestInfo) -> None:
     """Parse package.json for dependency info."""
-    content = info.path.read_text()
+    content = info.path.read_text(encoding="utf-8")
     data = json.loads(content)
 
     deps = data.get("dependencies", {})
@@ -307,13 +309,13 @@ def _parse_package_json(info: ManifestInfo) -> None:
 
 def _parse_single_version(info: ManifestInfo) -> None:
     """Parse single-version files (.nvmrc, .python-version)."""
-    version = info.path.read_text().strip()
+    version = info.path.read_text(encoding="utf-8").strip()
     info.details = {"version": version}
 
 
 def _parse_requirements(info: ManifestInfo) -> None:
     """Parse requirements.txt for line count."""
-    content = info.path.read_text()
+    content = info.path.read_text(encoding="utf-8")
     lines = [l for l in content.split("\n") if l.strip() and not l.startswith("#")]
     info.dependency_count = {"packages": len(lines)}
 
@@ -571,6 +573,12 @@ def _run_env_command(options: EnvOptions) -> Tuple[int, str]:
     if options.write:
         ontos_dir = workspace / ".ontos"
         env_md = ontos_dir / "environment.md"
+
+        if not is_inside(env_md, workspace):
+            return 2, (
+                f"Error: {env_md} leads outside this project or into .git. "
+                "Nothing was written."
+            )
 
         # v1.1: Safety check - require --force to overwrite existing file
         if env_md.exists() and not options.force:

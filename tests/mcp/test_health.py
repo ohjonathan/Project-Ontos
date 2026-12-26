@@ -34,3 +34,22 @@ def test_usage_logging_default_off_and_opt_in(tmp_path, monkeypatch):
     assert usage_path.exists()
     entry = json.loads(usage_path.read_text(encoding="utf-8").strip())
     assert entry["tool_name"] == "health"
+
+
+def test_usage_log_only_goes_to_a_jsonl_file(tmp_path, capsys):
+    """The path comes from the project's config, which may be someone else's."""
+    root = create_workspace(tmp_path, usage_logging=True)
+    profile = tmp_path / ".zshrc"
+    profile.write_text("# mine\n", encoding="utf-8")
+    link = tmp_path / "usage.jsonl"
+    link.symlink_to(profile)
+    cache = build_cache(root)
+
+    for path in (profile, link, root / ".git" / "usage.jsonl"):
+        cache.config.mcp.usage_log_path = str(path)
+        log_usage(cache, "health")
+        log_usage(cache, "health")
+
+    assert profile.read_text(encoding="utf-8") == "# mine\n"
+    assert not (root / ".git").exists()
+    assert capsys.readouterr().err.count("Usage is not logged") == 3

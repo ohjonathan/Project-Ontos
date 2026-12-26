@@ -5,6 +5,7 @@ Health check and diagnostics command.
 Implements the CLI health checks with graceful error handling.
 """
 
+import os
 import re
 import shutil
 import subprocess
@@ -14,7 +15,9 @@ from pathlib import Path
 from typing import Any, List, Optional, Tuple
 
 from ontos.core.errors import OntosUserError
+from ontos.core.git import find_hooks_folder
 from ontos.core.paths import resolve_project_root
+from ontos.core.rename_transaction import JOURNAL_RELATIVE_PATH
 from ontos.ui.json_output import ExitCode
 from ontos.ui.output import OutputHandler
 
@@ -125,7 +128,8 @@ def check_git_hooks(repo_root: Optional[Path] = None) -> CheckResult:
         result = subprocess.run(
             ["git", "--version"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5
         )
         if result.returncode != 0:
@@ -155,7 +159,8 @@ def check_git_hooks(repo_root: Optional[Path] = None) -> CheckResult:
         ["git", "rev-parse", "--is-inside-work-tree"],
         cwd=root,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=5,
     )
     if inside.returncode != 0 or inside.stdout.strip() != "true":
@@ -167,17 +172,7 @@ def check_git_hooks(repo_root: Optional[Path] = None) -> CheckResult:
         )
 
     # Check for hook files
-    hook_path_result = subprocess.run(
-        ["git", "rev-parse", "--git-path", "hooks"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
-    hooks_raw = hook_path_result.stdout.strip() if hook_path_result.returncode == 0 else ".git/hooks"
-    hooks_dir = Path(hooks_raw)
-    if not hooks_dir.is_absolute():
-        hooks_dir = root / hooks_dir
+    hooks_dir, custom = find_hooks_folder(root)
     pre_push = hooks_dir / "pre-push"
     pre_commit = hooks_dir / "pre-commit"
 
@@ -192,7 +187,12 @@ def check_git_hooks(repo_root: Optional[Path] = None) -> CheckResult:
             name="git_hooks",
             status="warning",
             message=f"Hooks missing: {', '.join(missing)}",
-            details="Run 'ontos init --force' to install hooks"
+            details=(
+                f"Git takes its hooks from {hooks_dir.resolve()}. Call 'ontos hook "
+                "pre-commit' and 'ontos hook pre-push' from your hooks there"
+                if custom
+                else "Run 'ontos init --force' to install hooks"
+            ),
         )
 
     # Check if hooks are Ontos-managed (lenient for reporting)
@@ -236,7 +236,7 @@ def _is_ontos_hook_lenient(hook_path: Path) -> bool:
         True if the hook appears to be Ontos-managed.
     """
     try:
-        content = hook_path.read_text()
+        content = hook_path.read_text(encoding="utf-8")
         return (
             "# ontos-managed-hook" in content or
             "ontos hook" in content.lower() or
@@ -342,13 +342,16 @@ def check_context_map(repo_root: Optional[Path] = None) -> CheckResult:
         )
 
     try:
-        content = context_map.read_text()
+        from ontos.commands.map import map_path_problem
+
+        refused = map_path_problem(context_map, root)
+        content = context_map.read_text(encoding="utf-8")
         if not content.startswith("---"):
             return CheckResult(
                 name="context_map",
                 status="warning",
                 message="Context map missing frontmatter",
-                details="Run 'ontos map' to regenerate"
+                details=refused or "Run 'ontos map' to regenerate"
             )
 
         # (#136) Verify generator provenance against the installed CLI so a
@@ -364,7 +367,8 @@ def check_context_map(repo_root: Optional[Path] = None) -> CheckResult:
                 name="context_map",
                 status="warning",
                 message="Context map predates generator metadata",
-                details="Run 'ontos map' to regenerate with provenance info",
+                details=refused
+                or "Run 'ontos map' to regenerate with provenance info",
             )
         if str(generator_version) != ontos.__version__:
             return CheckResult(
@@ -502,7 +506,7 @@ def check_validation(scope: Optional[str] = None, repo_root: Optional[Path] = No
 
         for md_file in md_files[:50]:  # Check first 50 to avoid slowness
             try:
-                content = md_file.read_text()
+                content = md_file.read_text(encoding="utf-8")
                 if content.strip() and not content.startswith("---"):
                     issues += 1
             except Exception:
@@ -615,12 +619,14 @@ def check_cli_availability(repo_root: Optional[Path] = None) -> CheckResult:
 
     ontos_path = shutil.which("ontos")
 
-    if ontos_path:
+    # A relative result comes from the current folder, which is the project.
+    if ontos_path and os.path.isabs(ontos_path):
         try:
             result = subprocess.run(
                 [ontos_path, "--version"],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=5,
             )
         except FileNotFoundError:
@@ -693,36 +699,13 @@ def check_cli_availability(repo_root: Optional[Path] = None) -> CheckResult:
             message=f"ontos {path_version} available at {ontos_path}",
         )
 
-    # Check if python -m ontos works
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "ontos", "--version"],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
-        if result.returncode == 0:
-            module_version = _extract_cli_version(result.stdout, result.stderr)
-            if module_version is None:
-                return CheckResult(
-                    name="cli_availability",
-                    status="warning",
-                    message="'python -m ontos' returned an unrecognized version",
-                    details=(result.stdout or result.stderr).strip() or "No version output",
-                )
-            return CheckResult(
-                name="cli_availability",
-                status="success",
-                message=f"ontos {module_version} available via 'python -m ontos'",
-            )
-    except Exception:
-        pass
-
     return CheckResult(
         name="cli_availability",
-        status="warning",
-        message="ontos not in PATH",
-        details="Install with 'pip install ontos' or use 'python -m ontos'"
+        status="success",
+        message=(
+            f"ontos {running_version} is running, but there is no ontos command on "
+            f"PATH. Use '{sys.executable} -m ontos'"
+        ),
     )
 
 
@@ -774,8 +757,9 @@ def check_agents_staleness(repo_root: Optional[Path] = None) -> CheckResult:
         ),
         InstructionFileState.DAMAGED: (
             "warning",
-            "AGENTS.md is unreadable, or its Ontos block markers are incomplete or repeated",
-            "Repair or delete the markers, then run 'ontos agents'",
+            "AGENTS.md is unreadable, its Ontos block markers are incomplete or "
+            "repeated, or a code block above or between them is never closed",
+            "Run 'ontos agents' to see what to repair",
         ),
     }[inspect_instruction_file(root / "AGENTS.md")]
     return CheckResult(
@@ -1013,6 +997,19 @@ def _run_doctor_command(options: DoctorOptions) -> Tuple[int, DoctorResult]:
         result.passed = 1
     else:
         result.warnings = 1
+
+    if (repo_root / JOURNAL_RELATIVE_PATH).exists():
+        result.warnings += 1
+        result.checks.append(
+            CheckResult(
+                name="interrupted_rename",
+                status="warning",
+                message=(
+                    f"A rename was interrupted ({JOURNAL_RELATIVE_PATH.as_posix()}). "
+                    "The next 'ontos rename ... --apply' undoes or finishes it first"
+                ),
+            )
+        )
 
     checks = [
         lambda: check_git_hooks(repo_root),

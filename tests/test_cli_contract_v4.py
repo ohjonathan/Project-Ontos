@@ -209,7 +209,7 @@ def test_init_json_interrupt_is_single_interrupted_envelope(
     (tmp_path / ".git").mkdir()
     monkeypatch.chdir(tmp_path)
 
-    def interrupt(_options):
+    def interrupt(*_args):
         raise KeyboardInterrupt
 
     monkeypatch.setattr("ontos.commands.init._confirm_hooks", interrupt)

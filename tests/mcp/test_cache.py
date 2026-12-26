@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from ontos.core.errors import OntosUserError
 from ontos.core.types import ValidationErrorType
 from ontos.mcp import tools
 from tests.mcp_helpers import build_cache, create_workspace, write_file
@@ -227,3 +228,86 @@ def _curation_warning_count(cache) -> int:
         warning.error_type == ValidationErrorType.CURATION
         for warning in cache.snapshot.validation_result.warnings
     )
+
+
+def test_cache_follows_a_settings_change(tmp_path):
+    root = create_workspace(tmp_path)
+    cache = build_cache(root)
+    write_file(root / "specs/q.md", "---\nid: q\ntype: atom\n---\n")
+    assert "q" not in cache.get_fresh_snapshot().documents
+
+    (root / ".ontos.toml").write_text(
+        "[scanning]\nscan_paths = ['docs', 'specs']\n", encoding="utf-8"
+    )
+    assert "q" in cache.get_fresh_snapshot().documents
+
+    # Later changes in the new folder are noticed as well.
+    write_file(root / "specs/r.md", "---\nid: r\ntype: atom\n---\n")
+    assert "r" in cache.get_fresh_snapshot().documents
+
+
+def test_cache_accepts_a_linked_vocabulary(tmp_path):
+    root = create_workspace(tmp_path)
+    shared = tmp_path / "Common_Concepts.md"
+    shared.write_text("| `known` | Shared |\n", encoding="utf-8")
+    link = root / ".ontos-internal" / "reference" / "Common_Concepts.md"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(shared)
+
+    assert build_cache(root).get_fresh_snapshot().documents
+
+
+def test_broken_settings_are_named_and_the_server_recovers(tmp_path):
+    root = create_workspace(tmp_path)
+    cache = build_cache(root)
+    settings = root / ".ontos.toml"
+    original = settings.read_text(encoding="utf-8")
+
+    settings.write_text("[scanning\n", encoding="utf-8")
+    with pytest.raises(OntosUserError, match=r"Config error: .*\.ontos\.toml") as caught:
+        cache.get_fresh_snapshot()
+    assert caught.value.code == "E_CONFIG_ERROR"
+
+    settings.write_text(original, encoding="utf-8")
+    assert cache.get_fresh_snapshot().documents
+
+
+def test_settings_that_cannot_be_scanned_do_not_outlast_their_repair(
+    tmp_path, monkeypatch
+):
+    root = create_workspace(tmp_path)
+    cache = build_cache(root)
+    settings = root / ".ontos.toml"
+    original = settings.read_text(encoding="utf-8")
+
+    settings.write_text(
+        f"[scanning]\nscan_paths = ['{'x' * 300}']\n", encoding="utf-8"
+    )
+    with pytest.raises(OSError):
+        cache.get_fresh_snapshot()
+
+    settings.write_text(original, encoding="utf-8")
+    assert cache.get_fresh_snapshot().documents
+
+
+def test_settings_saved_during_a_rebuild_are_noticed(tmp_path, monkeypatch):
+    from ontos.mcp import cache as cache_module
+
+    root = create_workspace(tmp_path)
+    cache = build_cache(root)
+    write_file(root / "specs/q.md", "---\nid: q\ntype: atom\n---\n")
+    write_file(root / "docs/new.md", "---\nid: new\ntype: atom\n---\n")
+    create_snapshot = cache_module.create_snapshot
+
+    def save_settings_meanwhile(**kwargs):
+        snapshot = create_snapshot(**kwargs)
+        (root / ".ontos.toml").write_text(
+            "[scanning]\nscan_paths = ['docs', 'specs']\n", encoding="utf-8"
+        )
+        return snapshot
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cache_module, "create_snapshot", save_settings_meanwhile)
+        assert "new" in cache.get_fresh_snapshot().documents
+
+    assert "q" in cache.get_fresh_snapshot().documents

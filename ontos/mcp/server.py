@@ -18,6 +18,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, Tool as MCPTool, ToolAnnotations
 
 from ontos.core.errors import OntosInternalError, OntosUserError
+from ontos.core.paths import is_inside
 from ontos.io.config import load_project_config
 from ontos.io.snapshot import create_snapshot
 from ontos.mcp._types import PortfolioIndexLike
@@ -71,6 +72,7 @@ def _attach_pre_activate_warning(tool_name: str, validated: Dict[str, Any]) -> N
 
 
 DEFAULT_USAGE_LOG_PATH = "~/.config/ontos/usage.jsonl"
+_REFUSED_USAGE_LOGS: set[str] = set()  # paths already warned about
 DEFAULT_PORTFOLIO_DB_PATH = Path.home() / ".config" / "ontos" / "portfolio.db"
 CORE_TOOL_NAMES = {
     "activate",
@@ -445,7 +447,7 @@ def _register_core_tools(
             else ToolAnnotations(
                 readOnlyHint=False,
                 destructiveHint=False,
-                idempotentHint=True,
+                idempotentHint=False,
                 openWorldHint=False,
             )
         ),
@@ -1020,7 +1022,7 @@ def _render_instructions(
             " This server is read-only: persistent graph export is disabled, "
             "so omit `export_to_file` to receive exports in memory. At session "
             "end use the CLI fallback "
-            "`ontos log -e \"slug\"` if you need to archive work."
+            "`ontos log --title \"session-title\"` if you need to archive work."
         )
     else:
         instructions += (
@@ -1049,7 +1051,21 @@ def _log_usage(cache: SnapshotCache, tool_name: str) -> None:
         return
 
     raw_path = cache.config.mcp.usage_log_path or DEFAULT_USAGE_LOG_PATH
-    usage_path = Path(raw_path).expanduser()
+    usage_path = cache.workspace_root / Path(raw_path).expanduser()
+    # The path comes from the project, which may be someone else's.
+    if usage_path != Path(DEFAULT_USAGE_LOG_PATH).expanduser() and not (
+        usage_path.resolve().suffix == ".jsonl"
+        and is_inside(usage_path, cache.workspace_root)
+    ):
+        if raw_path not in _REFUSED_USAGE_LOGS:
+            _REFUSED_USAGE_LOGS.add(raw_path)
+            print(
+                f"[ontos-mcp] Usage is not logged: usage_log_path must be "
+                f"{DEFAULT_USAGE_LOG_PATH} or a .jsonl file in the project, "
+                f"not {raw_path}",
+                file=sys.stderr,
+            )
+        return
     usage_path.parent.mkdir(parents=True, exist_ok=True)
     entry = {
         "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
@@ -1067,7 +1083,8 @@ def _git_commit_provider(workspace_root: Path) -> Callable[[], Optional[str]]:
                 cwd=workspace_root,
                 check=True,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
             )
         except (OSError, subprocess.CalledProcessError):
             return None

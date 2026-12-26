@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 
 from ontos.core.types import ValidationError, ValidationErrorType
+from ontos.mcp import tools
 from ontos.mcp.tools import _snapshot_issue, _validation_issues
 
-from tests.mcp_helpers import build_server, create_workspace
+from tests.mcp_helpers import build_cache, build_server, create_workspace
 
 
 def _call(server, name: str, args: dict):
@@ -348,3 +349,29 @@ def test_snapshot_issue_classifies_external_file_dependency_prefix():
         "(declared in handoff) resolved to 'apps/real.py'."
     )
     assert issue["rule_id"] == "external_file_dependency"
+
+
+def test_activate_checks_the_required_version_as_it_is_now(tmp_path):
+    root = create_workspace(tmp_path)
+    settings = root / ".ontos.toml"
+    original = settings.read_text(encoding="utf-8")
+    cache = build_cache(root)
+
+    settings.write_text('[ontos]\nrequired_version = ">=99"\n', encoding="utf-8")
+    assert tools.activate(cache)["status"] == "not_usable"
+
+    settings.write_text(original, encoding="utf-8")
+    assert tools.activate(cache)["status"] != "not_usable"
+
+
+def test_activate_is_not_usable_when_every_document_is_broken(tmp_path):
+    root = tmp_path / "repo"
+    (root / "docs").mkdir(parents=True)
+    (root / ".ontos.toml").write_text("[ontos]\nversion = '3.0'\n", encoding="utf-8")
+    (root / "docs" / "note.md").write_text("---\nid: [a\n---\n", encoding="utf-8")
+
+    result = _call(build_server(root), "activate", {}).structuredContent
+
+    assert result["status"] == "not_usable"
+    assert "docs/note.md" in result["reason"]
+    assert result["recommendation"].startswith("halt")

@@ -256,7 +256,10 @@ def inspect_antigravity_ontos_config(home: Optional[Path] = None) -> Antigravity
         return AntigravityInspection(
             code="probe_failed",
             ok=False,
-            message="Antigravity Ontos entry failed a direct MCP initialize probe",
+            message=(
+                "Antigravity Ontos entry failed a direct MCP initialize probe, "
+                "which ran outside the project folder"
+            ),
             details=probe.details or probe.message,
             config_path=config_path,
             detected=True,
