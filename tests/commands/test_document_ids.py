@@ -8,8 +8,6 @@ import pytest
 from tests.commands.test_rename import _init_git_repo, _init_repo, _run_ontos, _write_doc
 from tests.commands.test_scaffold_parity import _init_scaffold_workspace, _scaffold
 from tests.commands.test_promote_parity import _two_drafts
-from tests.mcp.test_write_tools import _call, _error_code
-from tests.mcp_helpers import build_server, create_workspace
 
 
 def test_rename_stops_when_a_file_without_an_id_would_lose_its_name(tmp_path: Path):
@@ -54,18 +52,6 @@ def test_scaffold_stops_when_the_other_file_would_lose_its_id(
     assert set(load_all_documents(tmp_path, OntosConfig())) == {
         "api_index", "guides_index", "uses"
     }
-
-
-def test_scaffold_document_finds_a_duplicate_id_with_spaces(tmp_path):
-    root = create_workspace(tmp_path)
-    content = "---\nid: ' kernel_doc '\n---\n"
-
-    result = _call(
-        build_server(root), "scaffold_document", {"path": "docs/new.md", "content": content}
-    )
-
-    assert _error_code(result) == "E_DUPLICATE_ID"
-    assert not (root / "docs/new.md").exists()
 
 
 def test_promote_check_names_files_without_an_id(tmp_path, monkeypatch, capsys):

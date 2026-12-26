@@ -974,3 +974,15 @@ def test_log_session_does_not_write_through_a_broken_link(tmp_path):
     assert result.isError is True
     assert "already exists" in result.content[0].text
     assert not (root / "elsewhere.sh").exists()
+
+
+def test_scaffold_document_finds_a_duplicate_id_with_spaces(tmp_path):
+    root = create_workspace(tmp_path)
+    content = "---\nid: ' kernel_doc '\n---\n"
+
+    result = _call(
+        build_server(root), "scaffold_document", {"path": "docs/new.md", "content": content}
+    )
+
+    assert _error_code(result) == "E_DUPLICATE_ID"
+    assert not (root / "docs/new.md").exists()
