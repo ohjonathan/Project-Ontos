@@ -1,6 +1,7 @@
 """What the map, activate and maintain may write, and what they report."""
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -169,7 +170,7 @@ def test_maintain_does_not_list_good_files_as_failures(tmp_path, monkeypatch, ca
 
     task = json.loads(capsys.readouterr().out)["data"]["tasks"][0]
     failed, pending = task["message"].split("\n")
-    assert "docs/broken.md" in failed
+    assert str(Path("docs/broken.md")) in failed
     assert pending == "Would add Ontos fields to the header of 1 file(s):"
     assert task["changes"] == ["docs/good.md"]
 

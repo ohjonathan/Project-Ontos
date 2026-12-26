@@ -169,7 +169,7 @@ def test_init_names_the_files_it_could_not_scaffold(tmp_path, capsys):
     _run_scaffold(tmp_path, [docs])
 
     shown = capsys.readouterr().err
-    assert "docs/broken.md: Invalid YAML" in shown
+    assert f"{Path('docs/broken.md')}: Invalid YAML" in shown
 
 
 def test_promote_refuses_a_header_edited_meanwhile(tmp_path, monkeypatch, capsys):

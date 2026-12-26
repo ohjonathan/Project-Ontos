@@ -415,12 +415,12 @@ def test_planted_journal_cannot_write_outside_documents(
     root = tmp_path / "project"
     good = root / "docs" / "good.md"
     good.parent.mkdir(parents=True)
-    good.write_text("before\n", encoding="utf-8")
+    good.write_bytes(b"before\n")
     transaction = RenameTransaction.prepare(root, [(good, "before\n", "after\n")])
     payload = json.loads(transaction.journal.read_text(encoding="utf-8"))
     payload["entries"].append({**payload["entries"][0], "path": path})
     transaction.journal.write_text(json.dumps(payload), encoding="utf-8")
-    good.write_text("after\n", encoding="utf-8")
+    good.write_bytes(b"after\n")
 
     with pytest.raises(OntosUserError, match="rename.json") as caught:
         recover_rename_transaction(root)
@@ -444,12 +444,12 @@ def test_prepare_refuses_a_file_edited_since_it_was_read(tmp_path: Path) -> None
 def test_rollback_undoes_the_rename_but_keeps_an_edited_file(tmp_path: Path) -> None:
     renamed, edited = tmp_path / "a.md", tmp_path / "b.md"
     for doc in (renamed, edited):
-        doc.write_text("before\n", encoding="utf-8")
+        doc.write_bytes(b"before\n")
     transaction = RenameTransaction.prepare(
         tmp_path, [(doc, "before\n", "after\n") for doc in (renamed, edited)]
     )
-    renamed.write_text("after\n", encoding="utf-8")
-    edited.write_text("new work\n", encoding="utf-8")
+    renamed.write_bytes(b"after\n")
+    edited.write_bytes(b"new work\n")
 
     assert "b.md. Check which ID they use" in transaction.rollback()
 
