@@ -179,8 +179,9 @@ def test_promote_writes_each_answer_and_keeps_edits_made_meanwhile(
     assert "depends_on" not in second.read_text(encoding="utf-8")
 
 
-def test_promote_uses_the_header_as_it_is_now(tmp_path, monkeypatch, capsys):
+def test_promote_uses_the_header_as_it_is_now(tmp_path, monkeypatch):
     from ontos.commands import promote
+    from ontos.core.context import FileChangedError
 
     first, second = _two_drafts(tmp_path)
     third = tmp_path / "docs" / "c.md"
@@ -200,9 +201,9 @@ def test_promote_uses_the_header_as_it_is_now(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr("builtins.input", answer)
 
-    assert promote.promote_command(promote.PromoteOptions()) == 5
+    with pytest.raises(FileChangedError, match="c.md was edited"):
+        promote.promote_command(promote.PromoteOptions())
 
     assert "depends_on" in first.read_text(encoding="utf-8")
     assert second.read_text(encoding="utf-8") == finished
     assert third.read_text(encoding="utf-8") == edited
-    assert "was edited meanwhile" in "".join(capsys.readouterr())

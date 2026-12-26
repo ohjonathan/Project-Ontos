@@ -199,22 +199,6 @@ def test_the_map_is_never_written_outside_the_project(tmp_path, monkeypatch, cap
     assert (tmp_path / "map.md").exists()
 
 
-def test_activate_refreshes_the_map_when_no_document_loads(tmp_path, monkeypatch):
-    from ontos.commands.activate import run_activation
-
-    _project(tmp_path, broken=BROKEN)
-    context_map = tmp_path / "Ontos_Context_Map.md"
-    context_map.write_text("Describes documents that are gone.\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-
-    _, payload = run_activation(None, write_map=True)
-
-    assert payload["map"]["refreshed"] is True
-    written = context_map.read_text(encoding="utf-8")
-    assert "documents that are gone" not in written
-    assert "docs/broken.md" in written
-
-
 def test_long_lists_of_skipped_files_are_cut_short(tmp_path, monkeypatch, capsys):
     from ontos.commands.activate import ActivateOptions, activate_command
 

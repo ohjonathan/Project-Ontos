@@ -13,7 +13,7 @@ from ontos.commands.map import (
     _write_context_map_if_changed,
     build_map_config,
     generate_context_map,
-    outside_project_message,
+    map_path_problem,
 )
 from ontos.core.config import (
     ConfigError,
@@ -22,7 +22,6 @@ from ontos.core.config import (
     required_version_incompatibility,
 )
 from ontos.core.frontmatter_repair import enum_issue_summary
-from ontos.core.paths import is_inside
 from ontos.core.types import DocumentData
 from ontos.core.warning_groups import (
     format_group_lines,
@@ -142,10 +141,9 @@ def run_activation(
 
     effective_scope = resolve_scan_scope(scope, config.scanning.default_scope)
     output_path = project_root / config.paths.context_map
-    if write_map and not is_inside(output_path, project_root):
-        return int(ExitCode.USAGE), _not_usable(
-            outside_project_message(output_path), project_root=project_root
-        )
+    problem = map_path_problem(output_path, project_root) if write_map else None
+    if problem:
+        return int(ExitCode.USAGE), _not_usable(problem, project_root=project_root)
     doc_paths = collect_scoped_documents(
         project_root,
         config,
@@ -156,10 +154,13 @@ def run_activation(
     docs = load_result.documents
 
     gen_config = build_map_config(project_root, config, effective_scope, load_result)
-    has_map = output_path.exists() or (write_map and gen_config["skipped_files"])
-    if not docs and not has_map:
+    skipped = gen_config["skipped_files"]
+    if not docs and (skipped or not output_path.exists()):
         return int(ExitCode.USAGE), _not_usable(
-            "No Ontos documents loaded and no existing context map is available.",
+            "None of the documents could be loaded. The context map was left unchanged. "
+            f"Fix {skipped[0][0]}: {skipped[0][1]}"
+            if skipped
+            else "No Ontos documents loaded and no existing context map is available.",
             project_root=project_root,
             files_scanned=len(doc_paths),
             issues=load_result.issues,
@@ -169,7 +170,7 @@ def run_activation(
     validation_errors = []
     validation_warnings = []
     validation_infos = []
-    if docs or gen_config["skipped_files"]:
+    if docs:
         content, validation = generate_context_map(
             docs,
             gen_config,
@@ -234,7 +235,7 @@ def run_activation(
         "loaded_ids": loaded_ids,
         "skipped_files": [
             {"path": path, "reason": reason}
-            for path, reason in gen_config["skipped_files"]
+            for path, reason in skipped
         ],
         "diagnostics": [issue.to_dict(root=project_root) for issue in load_result.issues],
         "validation": {
@@ -285,7 +286,8 @@ def format_activation_output(payload: Dict[str, Any]) -> List[str]:
         lines.append(f"Reason: {reason.strip()}")
     lines.extend(
         [
-            f"Map: {'refreshed' if payload['map']['refreshed'] else 'existing'}",
+            f"Map: {'refreshed' if payload['map']['refreshed'] else 'existing'}"
+            + (f" ({payload['map']['path']})" if payload["map"]["path"] else ""),
             f"Docs scanned: {payload.get('files_scanned', 0)}",
             f"Documents loaded: {payload.get('documents', 0)}",
         ]

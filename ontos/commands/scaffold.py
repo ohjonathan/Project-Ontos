@@ -9,7 +9,6 @@ from ontos.core.context import SessionContext
 from ontos.core.curation import (
     create_scaffold,
     generate_unique_ids,
-    is_generated_id,
     load_ontosignore,
 )
 from ontos.core.errors import OntosUserError
@@ -18,10 +17,12 @@ from ontos.core.frontmatter_edit import (
     read_header,
     read_utf8_for_mutation,
 )
+from ontos.core.schema import DOCUMENT_ID_PATTERN, validate_document_id
 from ontos.io.config import load_project_config
 from ontos.io.files import (
     find_project_root,
     is_document_only_with_id,
+    lost_file_name_id,
     scan_documents,
 )
 from ontos.io.scan_scope import (
@@ -144,9 +145,11 @@ def _find_untagged_files_with_failures(
         rel_path = path.relative_to(root) if path.is_relative_to(root) else path
 
         # Skip hidden directories except .ontos and .ontos-internal
-        if any(part.startswith('.') for part in rel_path.parts[:-1]):
-            if '.ontos' not in str(path):
-                continue
+        if any(
+            part.startswith('.') and part not in ('.ontos', '.ontos-internal')
+            for part in rel_path.parts[:-1]
+        ):
+            continue
 
         # Skip DEFAULT_IGNORES directories (safety: prevents modifying dependency files)
         if any(ignore in rel_path.parts for ignore in DEFAULT_IGNORES):
@@ -161,7 +164,10 @@ def _find_untagged_files_with_failures(
 
         try:
             content = read_utf8_for_mutation(path)
-            if content.strip("\ufeff \t\r\n") and "id" not in read_header(content):
+            header = read_header(content)
+            if "id" in header:
+                validate_document_id(header["id"])
+            elif content.strip("\ufeff \t\r\n"):
                 untagged.append(path)
         except OSError as exc:
             failures.append(ScaffoldFailure(f"{rel_path}: {exc}", ExitCode.INTERNAL))
@@ -224,13 +230,12 @@ def _choose_ids(root: Path, untagged: List[Path]) -> Dict[Path, str]:
     pending = set(untagged)
     used = {doc_id for doc_id, doc in everything.items() if "id" in doc.frontmatter}
     # Other documents may already refer to the ID that the map shows for a file
-    # without a header, so it stays unless a header has it, or its spelling is
-    # not one Ontos generates.
+    # without a header, so it stays unless a header has it or it is not valid.
     ids = {}
     for doc_id, doc in [*shown.items(), *everything.items()]:
         path = doc.filepath
         if path in pending and path not in ids and doc_id not in used:
-            if is_generated_id(doc_id):
+            if DOCUMENT_ID_PATTERN.fullmatch(doc_id):
                 ids[path] = doc_id
                 used.add(doc_id)
     relative = {
@@ -240,7 +245,21 @@ def _choose_ids(root: Path, untagged: List[Path]) -> Dict[Path, str]:
     }
     new_ids = generate_unique_ids(relative.values(), taken={*everything, *used})
     ids.update((path, new_ids[relative[path]]) for path in relative)
+    lost = lost_file_name_id(shown, ids)
+    if lost:
+        raise ValueError(f"{lost} Scaffold the files with that name in one run.")
     return ids
+
+
+def _stop(
+    options: ScaffoldOptions, output: OutputHandler, exc: Exception
+) -> Tuple[int, str]:
+    """Report why nothing was scaffolded."""
+    options.runtime_failures.append(str(exc))
+    if not options.quiet:
+        output.error(str(exc))
+    usage = isinstance(exc, (ConfigError, FileNotFoundError, ValueError))
+    return int(ExitCode.USAGE if usage else ExitCode.INTERNAL), str(exc)
 
 
 def scaffold_file(
@@ -272,12 +291,8 @@ def _run_scaffold_command(options: ScaffoldOptions) -> Tuple[int, str]:
             if options.repo_root is not None
             else find_project_root()
         )
-    except FileNotFoundError as exc:
-        options.runtime_failures.append(str(exc))
-        return int(ExitCode.USAGE), str(exc)
     except OSError as exc:
-        options.runtime_failures.append(str(exc))
-        return int(ExitCode.INTERNAL), str(exc)
+        return _stop(options, output, exc)
 
     untagged, discovery_failures = _find_untagged_files_with_failures(
         options.paths,
@@ -308,15 +323,8 @@ def _run_scaffold_command(options: ScaffoldOptions) -> Tuple[int, str]:
     try:
         ctx = SessionContext.from_repo(root)
         ids = _choose_ids(root.resolve(), untagged)
-    except (ConfigError, FileNotFoundError, ValueError) as exc:
-        options.runtime_failures.append(str(exc))
-        return int(ExitCode.USAGE), str(exc)
-    except OSError as exc:
-        options.runtime_failures.append(str(exc))
-        return int(ExitCode.INTERNAL), str(exc)
     except Exception as exc:
-        options.runtime_failures.append(str(exc))
-        return int(ExitCode.INTERNAL), str(exc)
+        return _stop(options, output, exc)
     changed: List[Path] = []
     failures: List[ScaffoldFailure] = list(discovery_failures)
 

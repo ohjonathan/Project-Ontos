@@ -1438,3 +1438,27 @@ class TestNewImportPaths:
         """BLOCKED_BRANCH_NAMES should work."""
         from ontos.core.config import BLOCKED_BRANCH_NAMES
         assert isinstance(BLOCKED_BRANCH_NAMES, (set, list, tuple))
+
+
+@pytest.mark.parametrize("problem", ["source is gone", "destination is taken"])
+def test_move_changes_nothing_when(tmp_path, problem):
+    from ontos.core.context import FileChangedError
+
+    history, log, archived = (tmp_path / name for name in ("a.md", "b.md", "c.md"))
+    history.write_text("old", encoding="utf-8")
+    log.write_text("a log", encoding="utf-8")
+    ctx = SessionContext(repo_root=tmp_path, config={})
+    ctx.buffer_write(history, "with the log")
+    ctx.buffer_move(log, archived)
+    if problem == "source is gone":
+        log.unlink()
+    else:
+        archived.write_text("another log", encoding="utf-8")
+
+    with pytest.raises((FileChangedError, FileExistsError)):
+        ctx.commit()
+
+    assert history.read_text(encoding="utf-8") == "old"
+    if problem == "destination is taken":
+        assert log.read_text(encoding="utf-8") == "a log"
+        assert archived.read_text(encoding="utf-8") == "another log"

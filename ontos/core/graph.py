@@ -215,6 +215,8 @@ def _resolve_depends_on_path(
         if os.path.isfile(candidate):
             identity: object = resolved
             try:
+                if raw.name not in os.listdir(candidate.parent):
+                    continue  # macOS and Windows also accept 'license' for LICENSE
                 stat_result = candidate.stat()
                 identity = (stat_result.st_dev, stat_result.st_ino)
             except (OSError, ValueError):

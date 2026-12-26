@@ -70,7 +70,7 @@ def write_stub_to_context(
     ctx: SessionContext,
     output: OutputHandler
 ) -> bool:
-    """Generate content and buffer write for stub."""
+    """Create the stub file. Never replace one."""
     try:
         fm_yaml = serialize_frontmatter(frontmatter)
         title = frontmatter.get('id', 'Untitled').replace('_', ' ').title()
@@ -90,10 +90,15 @@ def write_stub_to_context(
 
 <!-- Add your content here -->
 """
-        ctx.buffer_write(filepath, content)
+        ctx.create_text_file_exclusively(filepath, content)
         return True
+    except FileExistsError as exc:
+        raise OntosUserError(
+            f"File already exists: {filepath}. Choose another --output.",
+            code="E_FILE_EXISTS",
+        ) from exc
     except Exception as e:
-        output.error(f"Failed to prepare stub: {e}")
+        output.error(f"Failed to write stub: {e}")
         return False
 
 
@@ -153,15 +158,10 @@ def _run_stub_command(options: StubOptions) -> Tuple[int, str]:
         dest = params['output']
         if not dest.is_absolute():
             dest = root / dest
-        _check_stub_is_new(root, dest, params['id'])
+        _check_id_is_new(root, params['id'])
 
         ctx = SessionContext.from_repo(root)
         if write_stub_to_context(dest, fm, ctx, output):
-            try:
-                ctx.commit()
-            except Exception as exc:
-                output.error(f"Failed to commit stub changes: {exc}")
-                return 5, f"Commit failed: {exc}"
             output.success(f"Created stub: {dest}")
             return 0, f"Created {dest}"
         else:
@@ -193,13 +193,8 @@ def stub_command(options: StubOptions) -> int:
     return exit_code
 
 
-def _check_stub_is_new(root: Path, dest: Path, doc_id: str) -> None:
-    """Refuse to replace a file, or to use an ID that a document has."""
-    if dest.exists():
-        raise OntosUserError(
-            f"File already exists: {dest}. Choose another --output.",
-            code="E_FILE_EXISTS",
-        )
+def _check_id_is_new(root: Path, doc_id: str) -> None:
+    """Refuse an ID that a document has."""
     try:
         documents = load_all_documents(root, load_project_config(repo_root=root))
     except ConfigError as exc:

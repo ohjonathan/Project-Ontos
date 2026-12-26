@@ -29,7 +29,8 @@ def load_document_index(context_map_content: str) -> Dict[str, str]:
 
     # Parse table rows from context map
     # Format: | path/to/file.md | doc_id | type | status |
-    for line in context_map_content.split('\n'):
+    table = context_map_content.partition('\n## Documents\n')[2].partition('\n## ')[0]
+    for line in table.split('\n'):
         if '|' not in line or line.strip().startswith('|--'):
             continue
         parts = [p.strip() for p in line.split('|')]

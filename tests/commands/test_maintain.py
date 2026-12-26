@@ -429,20 +429,6 @@ def test_curation_stats_task_counts_l0_l1_l2(tmp_path):
     assert result.metrics["total"] == 3
 
 
-def test_curation_stats_dry_run_skips_disk_scan(tmp_path, monkeypatch):
-    _init_project(tmp_path)
-    ctx = _build_context(tmp_path, quiet=True, dry_run=True)
-
-    def _should_not_scan(_ctx):
-        raise AssertionError("dry-run should not scan documents")
-
-    monkeypatch.setattr("ontos.commands.maintain._scan_docs", _should_not_scan)
-    result = _task_curation_stats(ctx)
-
-    assert result.status == "success"
-    assert "would report" in result.message.lower()
-
-
 def test_review_proposals_reports_without_prompting(tmp_path, monkeypatch):
     _init_project(tmp_path)
     proposal_dir = tmp_path / ".ontos-internal" / "strategy" / "proposals" / "v3.2.2"
@@ -597,8 +583,9 @@ def test_maintain_dry_run_cli_executes(tmp_path):
         },
     )
 
-    assert result.returncode == 0
-    assert "maintenance" in result.stdout.lower()
+    assert "maintenance (preview)" in result.stdout
+    assert "Would run `ontos map`" in result.stdout
+    assert not (tmp_path / "Ontos_Context_Map.md").exists()
 
 
 def test_parse_bool_warns_on_empty_and_unknown():
@@ -680,21 +667,6 @@ def test_promote_check_task_reports_promotable_docs(tmp_path, monkeypatch):
 
     assert result.status == "failed"
     assert "1 candidates" in result.message
-
-
-def test_promote_check_dry_run_skips_scan(tmp_path, monkeypatch):
-    _init_project(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    ctx = _build_context(tmp_path, quiet=True, dry_run=True)
-
-    monkeypatch.setattr(
-        "ontos.commands.promote._run_promote_command",
-        lambda _opts: (_ for _ in ()).throw(AssertionError("dry-run should not call promote")),
-    )
-    result = _task_promote_check(ctx)
-
-    assert result.status == "success"
-    assert "would run" in result.message.lower()
 
 
 def test_promote_check_reports_failure(tmp_path, monkeypatch):

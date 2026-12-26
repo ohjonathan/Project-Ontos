@@ -2,7 +2,8 @@ usage: ontos scaffold [-h] [--quiet] [--json] [--apply | --dry-run]
                       [--scope {docs,library}]
                       [paths ...]
 
-Add frontmatter to markdown files. Dry-run by default. Use --apply to write.
+Add missing Ontos fields to Markdown headers. Dry-run by default. Use --apply
+to write.
 
 positional arguments:
   paths                 File(s) or directory to scaffold (default: scan all)

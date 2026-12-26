@@ -1,5 +1,6 @@
 """Native consolidate command implementation."""
 
+import os
 import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -55,7 +56,7 @@ class ConsolidateOptions:
 def _free_archive_path(archive_dir: Path, log: Path, planned: Set[Path]) -> Path:
     """Choose a name in the archive that no earlier log has."""
     candidate, number = archive_dir / log.name, 1
-    while candidate.exists() or candidate in planned:
+    while os.path.lexists(candidate) or candidate in planned:
         number += 1
         candidate = archive_dir / f"{log.stem}-{number}{log.suffix}"
     return candidate
@@ -361,8 +362,6 @@ def _run_consolidate_command(options: ConsolidateOptions) -> Tuple[int, str]:
         output.detail(f"Summary: {summary}")
         output.detail(f"Impacts: {impacts or '(none)'}")
         
-        new_path = _free_archive_path(archive_dir, path, planned)
-
         # Confirmation
         if not options.all and not options.dry_run:
             try:
@@ -384,6 +383,8 @@ def _run_consolidate_command(options: ConsolidateOptions) -> Tuple[int, str]:
                 continue
 
         # Archive with per-log transactional boundary: history row and move are committed together.
+        # The name is chosen after the question, which can wait for a long time.
+        new_path = _free_archive_path(archive_dir, path, planned)
         rel_archive_path = new_path.relative_to(root)
 
         try:

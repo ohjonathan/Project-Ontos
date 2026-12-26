@@ -5,6 +5,7 @@ Health check and diagnostics command.
 Implements the CLI health checks with graceful error handling.
 """
 
+import os
 import re
 import shutil
 import subprocess
@@ -16,6 +17,7 @@ from typing import Any, List, Optional, Tuple
 from ontos.core.errors import OntosUserError
 from ontos.core.git import find_hooks_folder
 from ontos.core.paths import resolve_project_root
+from ontos.core.rename_transaction import JOURNAL_RELATIVE_PATH
 from ontos.ui.json_output import ExitCode
 from ontos.ui.output import OutputHandler
 
@@ -611,7 +613,8 @@ def check_cli_availability(repo_root: Optional[Path] = None) -> CheckResult:
 
     ontos_path = shutil.which("ontos")
 
-    if ontos_path:
+    # A relative result comes from the current folder, which is the project.
+    if ontos_path and os.path.isabs(ontos_path):
         try:
             result = subprocess.run(
                 [ontos_path, "--version"],
@@ -986,6 +989,19 @@ def _run_doctor_command(options: DoctorOptions) -> Tuple[int, DoctorResult]:
         result.passed = 1
     else:
         result.warnings = 1
+
+    if (repo_root / JOURNAL_RELATIVE_PATH).exists():
+        result.warnings += 1
+        result.checks.append(
+            CheckResult(
+                name="interrupted_rename",
+                status="warning",
+                message=(
+                    f"A rename was interrupted ({JOURNAL_RELATIVE_PATH.as_posix()}). "
+                    "The next 'ontos rename ... --apply' undoes it first"
+                ),
+            )
+        )
 
     checks = [
         lambda: check_git_hooks(repo_root),

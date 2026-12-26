@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,12 @@ from ontos.core.rename_transaction import (
     RenameTransaction,
     recover_rename_transaction,
 )
+
+
+@pytest.fixture(autouse=True)
+def _git_repository(tmp_path: Path) -> None:
+    """Recovery asks Git whether the journal came with the repository."""
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
 
 
 def _start_rename(root: Path, *names: str) -> tuple[RenameTransaction, list[Path]]:
@@ -129,7 +136,7 @@ def test_older_journal_does_not_say_whether_a_file_was_edited(
     if schema_version == 1:
         payload.pop("staging_token")
     for entry in payload["entries"]:
-        del entry["new_sha256"], entry["mode"]
+        del entry["new_sha256"]
     transaction.journal.write_text(json.dumps(payload), encoding="utf-8")
     doc.write_bytes(b"after\n")
 
@@ -449,3 +456,89 @@ def test_rollback_undoes_the_rename_but_keeps_an_edited_file(tmp_path: Path) -> 
     assert renamed.read_text(encoding="utf-8") == "before\n"
     assert edited.read_text(encoding="utf-8") == "new work\n"
     assert not transaction.journal.exists()
+
+
+@pytest.mark.parametrize("visible", [b"before\n", b"another text\n"])
+def test_backup_with_text_that_is_nowhere_else_stays(tmp_path: Path, visible: bytes) -> None:
+    transaction, (doc, _) = _start_rename(tmp_path, "doc.md", "waiting.md")
+    hidden = f".doc.md.{transaction.staging_token}.{'1' * 24}"
+    backup = tmp_path / f"{hidden}.bak"
+    backup.write_bytes(b"saved just before the crash\n")
+    (tmp_path / f"{hidden}.tmp").write_bytes(b"after\n")
+    doc.write_bytes(visible)  # by the user, for example with git checkout
+
+    with pytest.raises(OntosUserError, match="doc.md") as caught:
+        recover_rename_transaction(tmp_path)
+
+    assert backup.name in str(caught.value)
+    assert backup.read_bytes() == b"saved just before the crash\n"
+    assert doc.read_bytes() == visible
+    assert not (tmp_path / f"{hidden}.tmp").exists()
+    assert not transaction.journal.exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="symlinks unavailable")
+def test_broken_link_named_like_a_backup_does_not_stop_recovery(tmp_path: Path) -> None:
+    transaction, (doc, other) = _start_rename(tmp_path, "doc.md", "other.md")
+    doc.unlink()
+    other.write_bytes(b"after\n")
+    link = tmp_path / ".doc.md.x.bak"
+    link.symlink_to("missing")
+
+    with pytest.raises(OntosUserError, match="doc.md"):
+        recover_rename_transaction(tmp_path)
+
+    assert link.is_symlink()
+    assert not transaction.journal.exists()
+
+
+@pytest.mark.parametrize("name", [".ontos", ".ONTOS"])
+def test_journal_from_a_commit_is_refused(tmp_path: Path, name: str) -> None:
+    """Whoever made the repository would otherwise choose the text of a file."""
+    transaction, (doc, _) = _start_rename(tmp_path, "AGENTS.md", "waiting.md")
+    doc.write_bytes(b"after\n")
+    (tmp_path / ".ontos").rename(tmp_path / name)
+    if not transaction.journal.exists():
+        pytest.skip("upper and lower case are different here")
+    subprocess.run(["git", "add", "-f", name], cwd=tmp_path, check=True)
+
+    with pytest.raises(OntosUserError, match="rename.json") as caught:
+        recover_rename_transaction(tmp_path)
+
+    assert caught.value.code == "E_RENAME_JOURNAL"
+    assert doc.read_bytes() == b"after\n"
+    assert transaction.journal.exists()
+
+
+def test_transaction_works_where_a_folder_cannot_be_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses to open a folder."""
+    real_open = os.open
+
+    def windows_open(path, flags, *args, **kwargs):  # noqa: ANN001
+        if os.path.isdir(path):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", windows_open)
+    transaction, (doc, _) = _start_rename(tmp_path, "doc.md", "waiting.md")
+    doc.write_bytes(b"after\n")
+
+    assert recover_rename_transaction(tmp_path) == [doc]
+    assert doc.read_bytes() == b"before\n"
+    assert not transaction.journal.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+@pytest.mark.parametrize("mode", [False, 0o777])
+def test_journal_cannot_choose_the_permissions_of_a_file(tmp_path: Path, mode: int) -> None:
+    transaction, (doc, _) = _start_rename(tmp_path, "doc.md", "waiting.md")
+    doc.write_bytes(b"after\n")
+    doc.chmod(0o640)
+    payload = json.loads(transaction.journal.read_text(encoding="utf-8"))
+    payload["entries"][0]["mode"] = mode
+    transaction.journal.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert recover_rename_transaction(tmp_path) == [doc]
+    assert doc.stat().st_mode & 0o777 == 0o640

@@ -167,7 +167,7 @@ def test_scaffold_keeps_the_existing_header(repo: Repo) -> None:
     header, body = content.split("---\n", 2)[1:]
     assert "title: Getting started" in header
     assert "tags: [intro, setup]  # used by the site generator" in header
-    assert "id: getting_started" in header
+    assert "id: getting-started" in header
     assert body == SITE_DOC.split("---\n", 2)[2]
 
 

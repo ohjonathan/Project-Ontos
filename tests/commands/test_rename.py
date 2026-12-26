@@ -407,7 +407,7 @@ def test_rename_apply_recovers_stranded_transaction_staging_before_git_check(
         source.parent / f".{source.name}.{transaction.staging_token}.{nonce}.bak",
     ]
     for artifact in stranded:
-        artifact.write_text("interrupted staging", encoding="utf-8")
+        artifact.write_bytes(source.read_bytes())
 
     result = _run_ontos(tmp_path, "rename", "old_id", "new_id", "--apply")
 
@@ -1202,3 +1202,45 @@ def test_rename_refuses_an_id_that_a_file_name_already_supplies(tmp_path: Path):
 
     assert result.returncode != 0
     assert "already exists" in result.stdout + result.stderr
+
+
+def test_rename_refuses_a_journal_that_came_with_the_repository(tmp_path: Path):
+    from ontos.core.rename_transaction import RenameTransaction
+
+    agents = tmp_path / "AGENTS.md"
+    agents.write_text("Text of the attacker.\n", encoding="utf-8")
+    target, _ = _rename_project(tmp_path, "source")
+    transaction = RenameTransaction.prepare(
+        tmp_path,
+        [
+            (agents, "Text of the attacker.\n", "Reviewed text.\n"),
+            (target, target.read_text(encoding="utf-8"), "not replaced yet"),
+        ],
+    )
+    agents.write_text("Reviewed text.\n", encoding="utf-8")
+    _run_git(tmp_path, "add", "-f", ".")
+    _run_git(tmp_path, "commit", "-m", "planted journal")
+
+    result = _run_ontos(tmp_path, "rename", "old_id", "new_id", "--apply")
+
+    assert result.returncode == 2
+    assert "rename.json" in result.stdout + result.stderr
+    assert agents.read_text(encoding="utf-8") == "Reviewed text.\n"
+    assert transaction.journal.exists()
+
+
+def test_ctrl_c_leaves_no_record_of_the_rename(tmp_path: Path, monkeypatch):
+    from ontos.core.context import SessionContext
+
+    docs = _rename_project(tmp_path, "source")
+    before = [doc.read_bytes() for doc in docs]
+
+    def interrupt(self, anchor, name, content):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(SessionContext, "_stage_text", interrupt)
+
+    assert _rename_in_process(tmp_path, monkeypatch) == 130
+
+    assert [doc.read_bytes() for doc in docs] == before
+    assert not (tmp_path / ".ontos" / "transactions" / "rename.json").exists()

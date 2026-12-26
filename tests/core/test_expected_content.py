@@ -19,5 +19,4 @@ def test_every_rewrite_says_what_it_expects_to_replace():
         and "expected" not in {keyword.arg for keyword in node.keywords}
     ]
 
-    # `ontos stub` only creates new files.
-    assert [entry.split(":")[0] for entry in missing] == ["commands/stub.py"]
+    assert missing == []

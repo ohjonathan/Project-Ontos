@@ -155,13 +155,18 @@ def scan_documents(
         for md_file in dir_path.rglob("*.md"):
             if exclude_transient and is_transient_markdown(md_file):
                 continue
-            if not matches_skip_pattern(
-                md_file, skip_patterns, pattern_root or workspace_root, dir_path, named
+            root = pattern_root or workspace_root
+            if matches_skip_pattern(md_file, skip_patterns, root, dir_path, named):
+                continue
+            resolved = md_file.resolve()
+            if workspace_resolved is not None and not resolved.is_relative_to(workspace_resolved):
+                continue
+            # A link does not bring in a file that its own path leaves out.
+            if resolved != md_file and matches_skip_pattern(
+                resolved, skip_patterns, root, dir_path.resolve(), named=True
             ):
-                resolved = md_file.resolve()
-                if workspace_resolved is not None and not resolved.is_relative_to(workspace_resolved):
-                    continue
-                results.add(resolved)
+                continue
+            results.add(resolved)
 
     return sorted(list(results))
 
@@ -177,15 +182,18 @@ def matches_skip_pattern(
     rel_parts = _relative_segments(path, workspace_root, scan_root)
     root_width = 0
     if path.is_relative_to(scan_root):
-        root_width = len(rel_parts) - len(path.relative_to(scan_root).parts)
+        root_width = max(len(rel_parts) - len(path.relative_to(scan_root).parts), 0)
+    in_project = "/" + "/".join(rel_parts)
+    scan_folder = "/".join(("", *rel_parts[:root_width], ""))
     defaults = ScanningConfig().skip_patterns
     return any(
-        # The full path too, for absolute patterns and ones like */private/*.
-        fnmatch(str(path), pattern)
+        # As one text too, where * spans folders: */private/* covers all of private.
+        fnmatch(str(path) if os.path.isabs(pattern) else in_project, pattern)
+        and not (named and fnmatch(scan_folder, pattern))
         or _matches_segment_run(
             rel_parts,
             pattern,
-            max(root_width, 0) if named or pattern in defaults else 0,
+            root_width if named or pattern in defaults else 0,
         )
         for pattern in skip_patterns
     )
@@ -443,7 +451,11 @@ def load_documents(
     # Track B rename should preserve this behavior.
     documents: Dict[str, DocumentData] = {}
     duplicate_ids: Dict[str, List[Path]] = {}
-    for doc in _separate_filename_ids(loaded):
+    separated = _separate_filename_ids(loaded)
+    final_ids = {doc.filepath: doc.id for doc in separated}
+    for issue in issues:
+        issue.doc_id = final_ids.get(issue.path, issue.doc_id)
+    for doc in separated:
         kept = documents.setdefault(doc.id, doc)
         if kept is not doc:
             duplicate_ids.setdefault(doc.id, [kept.filepath]).append(doc.filepath)
@@ -502,6 +514,35 @@ def _separate_filename_ids(docs: List[DocumentData]) -> List[DocumentData]:
             )
         separated.append(doc)
     return separated
+
+
+def lost_file_name_id(
+    documents: Dict[str, DocumentData], written: Dict[Path, str]
+) -> Optional[str]:
+    """Say which document would lose an ID in use if headers got the ``written`` IDs.
+
+    A file without an ``id`` is ``api_index`` only while another one is ``index``.
+    """
+    after = _separate_filename_ids([
+        replace(doc, id=written[doc.filepath], frontmatter={"id": written[doc.filepath]})
+        if doc.filepath in written
+        else doc if _has_explicit_id(doc) else replace(doc, id=doc.filepath.stem)
+        for doc in documents.values()
+    ])
+    for old_id, doc in zip(documents, after):
+        if doc.id == old_id or doc.filepath in written:
+            continue
+        for user in documents.values():
+            if (
+                old_id in [*user.depends_on, *user.impacts, *user.describes]
+                or old_id in user.content
+            ):
+                return (
+                    f"{doc.filepath} has no id in its header. Its ID would change "
+                    f"from '{old_id}' to '{doc.id}', but {user.filepath} refers to "
+                    f"'{old_id}'."
+                )
+    return None
 
 
 def load_document(

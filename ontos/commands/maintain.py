@@ -338,11 +338,10 @@ def _task_migrate_untagged(ctx: MaintainContext) -> TaskResult:
     if exit_code == 0:
         return _ok(message, metrics=metrics, changes=changes)
 
-    failures = options.runtime_failures
-    if changes:
-        failures = [*failures, message]
+    failures = "; ".join(" ".join(item.split()) for item in options.runtime_failures)
     return _fail(
-        "Some files cannot be scaffolded: " + "; ".join(failures),
+        f"Some files cannot be scaffolded: {failures}"
+        + (f"\n{message[:-1]}:" if changes else ""),
         metrics=metrics,
         changes=changes,
         internal=exit_code == ExitCode.INTERNAL,
@@ -391,11 +390,16 @@ def _task_consolidate_logs(ctx: MaintainContext) -> TaskResult:
     description="Regenerate Ontos context map",
 )
 def _task_regenerate_map(ctx: MaintainContext) -> TaskResult:
-    if ctx.options.dry_run:
+    if not ctx.options.changes_files:
         return _ok("Would run `ontos map`.")
 
-    from ontos.commands.map import MapOptions, map_command
+    from ontos.commands.map import MapOptions, map_command, map_path_problem
 
+    problem = map_path_problem(
+        ctx.repo_root / ctx.config.paths.context_map, ctx.repo_root
+    )
+    if problem:
+        return _fail(problem)
     exit_code = map_command(
         MapOptions(
             quiet=True,
@@ -416,9 +420,6 @@ def _task_regenerate_map(ctx: MaintainContext) -> TaskResult:
     description="Run health checks",
 )
 def _task_health_check(ctx: MaintainContext) -> TaskResult:
-    if ctx.options.dry_run:
-        return _ok("Would run `ontos doctor`.")
-
     from ontos.commands.doctor import DoctorOptions, _run_doctor_command
 
     exit_code, result = _run_doctor_command(
@@ -456,9 +457,6 @@ def _task_health_check(ctx: MaintainContext) -> TaskResult:
     description="Report curation levels (L0/L1/L2)",
 )
 def _task_curation_stats(ctx: MaintainContext) -> TaskResult:
-    if ctx.options.dry_run:
-        return _ok("Would report curation stats (L0/L1/L2).")
-
     counts = {
         CurationLevel.SCAFFOLD: 0,
         CurationLevel.STUB: 0,
@@ -502,9 +500,6 @@ def _task_curation_stats(ctx: MaintainContext) -> TaskResult:
     description="Report documents ready for promotion",
 )
 def _task_promote_check(ctx: MaintainContext) -> TaskResult:
-    if ctx.options.dry_run:
-        return _ok("Would run `ontos promote --check`.")
-
     from ontos.commands.promote import PromoteOptions, _run_promote_command
 
     exit_code, message = _run_promote_command(
@@ -608,13 +603,6 @@ def _task_review_proposals(ctx: MaintainContext) -> TaskResult:
     if count > 5:
         details.append(f"... and {count - 5} more")
 
-    if ctx.options.dry_run:
-        return _ok(
-            f"Would review {count} draft proposal(s).",
-            details=details,
-            metrics={"draft_proposals": count},
-        )
-
     return _ok(
         (
             f"Found {count} draft proposal(s). "
@@ -631,9 +619,6 @@ def _task_review_proposals(ctx: MaintainContext) -> TaskResult:
     description="Validate internal dependency links",
 )
 def _task_check_links(ctx: MaintainContext) -> TaskResult:
-    if ctx.options.dry_run:
-        return _ok("Would validate dependency links.")
-
     scope = resolve_scan_scope(ctx.options.scope, ctx.config.scanning.default_scope)
     doc_paths = _scan_docs(ctx)
     from ontos.io.files import load_documents
@@ -919,11 +904,7 @@ def maintain_command(options: MaintainOptions, registry: Optional[MaintainTaskRe
     executions: List[TaskExecution] = []
 
     if not quiet:
-        mode_label = (
-            "dry-run"
-            if options.dry_run
-            else "apply" if options.apply else "preview"
-        )
+        mode_label = "apply" if options.changes_files else "preview"
         output.info(f"Running Ontos maintenance ({mode_label})...")
 
     for task in active_registry.ordered_tasks():

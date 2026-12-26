@@ -36,6 +36,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+import os
 import sys
 import traceback
 from typing import Any, Callable, Dict, List, Optional
@@ -501,15 +502,15 @@ def _scaffold_document_impl(
     try:
         document = add_header_fields(body, fields)
         header = read_header(document)
-        validate_document_id(header.get("id"))
+        doc_id = validate_document_id(header.get("id"))
     except ValueError as exc:
         raise OntosUserError(
             f"The header in content is not valid: {exc}",
             code="E_INVALID_CONTENT",
         ) from exc
-    if header["id"] in documents:
+    if doc_id in documents:
         raise OntosUserError(
-            f"Another document already has the ID {header['id']}. "
+            f"Another document already has the ID {doc_id}. "
             "Give this one a different id.",
             code="E_DUPLICATE_ID",
         )
@@ -521,7 +522,7 @@ def _scaffold_document_impl(
     return {
         "success": True,
         "path": resolved.relative_to(plan.workspace_root).as_posix(),
-        "id": str(header["id"]),
+        "id": doc_id,
         "type": str(header["type"]),
         "status": str(header["status"]),
         "curation_level": f"L{int(detect_curation_level(dict(header)))}",
@@ -558,7 +559,7 @@ def _log_session_impl(
         logs_dir = plan.workspace_root / logs_dir
 
     filename = f"{date_str}_{title_slug}.md"
-    target = (logs_dir / filename).resolve(strict=False)
+    target = logs_dir.resolve() / filename  # a link in place of the log is refused
     if not target.is_relative_to(plan.workspace_root.resolve()):
         raise OntosUserError(
             "Resolved log path escapes the workspace root.",
@@ -568,7 +569,7 @@ def _log_session_impl(
         raise OntosUserError(
             "logs_dir must not be inside .git.", code="E_INVALID_PATH"
         )
-    if target.exists():
+    if os.path.lexists(target):
         raise OntosUserError(
             f"Log already exists: {target.relative_to(plan.workspace_root).as_posix()}",
             code="E_FILE_EXISTS",

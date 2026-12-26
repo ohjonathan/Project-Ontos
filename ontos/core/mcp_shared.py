@@ -178,7 +178,7 @@ def get_client_contract(client: str) -> MCPClientContract:
 def resolve_ontos_launcher() -> Tuple[str, List[str]]:
     """Resolve the preferred Ontos launcher for external MCP clients."""
     ontos_path = shutil.which("ontos")
-    if ontos_path:
+    if ontos_path and os.path.isabs(ontos_path):
         return str(Path(ontos_path).resolve()), []
     return str(Path(sys.executable).resolve()), ["-m", "ontos"]
 

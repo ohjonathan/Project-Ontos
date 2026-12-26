@@ -362,3 +362,16 @@ def test_activate_checks_the_required_version_as_it_is_now(tmp_path):
 
     settings.write_text(original, encoding="utf-8")
     assert tools.activate(cache)["status"] != "not_usable"
+
+
+def test_activate_is_not_usable_when_every_document_is_broken(tmp_path):
+    root = tmp_path / "repo"
+    (root / "docs").mkdir(parents=True)
+    (root / ".ontos.toml").write_text("[ontos]\nversion = '3.0'\n", encoding="utf-8")
+    (root / "docs" / "note.md").write_text("---\nid: [a\n---\n", encoding="utf-8")
+
+    result = _call(build_server(root), "activate", {}).structuredContent
+
+    assert result["status"] == "not_usable"
+    assert "docs/note.md" in result["reason"]
+    assert result["recommendation"].startswith("halt")

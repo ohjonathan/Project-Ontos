@@ -68,6 +68,25 @@ def is_workspace_clean(
     return True, None
 
 
+def is_untracked(root: Path, relative: Path, *, timeout: float = 10.0) -> bool:
+    """Whether Git lists this file as untracked, so that no commit brought it.
+
+    ``icase`` makes Git compare the names on disk. Otherwise a tracked ``.ONTOS``
+    would pass where upper and lower case are the same.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "ls-files", "--others", "--", f":(icase){relative.as_posix()}"],
+            cwd=str(root),
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and bool(result.stdout.strip())
+
+
 def find_hooks_folder(root: Path, *, timeout: float = 5.0) -> Tuple[Path, bool]:
     """Return the folder that Git runs hooks from, and whether it is a custom one.
 
@@ -75,6 +94,8 @@ def find_hooks_folder(root: Path, *, timeout: float = 5.0) -> Tuple[Path, bool]:
     another tool, and other repositories may use it too.
     """
     default = root / ".git" / "hooks"
+    # Used when Git gives no answer. A link still leads to someone else's folder.
+    fallback = default, default.resolve() != default.parent.resolve() / "hooks"
     try:
         result = subprocess.run(
             [
@@ -92,12 +113,12 @@ def find_hooks_folder(root: Path, *, timeout: float = 5.0) -> Tuple[Path, bool]:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return default, False
+        return fallback
     lines = result.stdout.splitlines()
     if result.returncode != 0 or len(lines) != 3:
-        return default, False
+        return fallback
     git_dir, common, hooks = (root / line for line in lines)
     own = root / ".git"
     if own.is_dir() and git_dir.resolve() != own.resolve():
-        return default, False  # Git found another repository around this folder
+        return fallback  # Git found another repository around this folder
     return hooks, hooks.resolve() != common.resolve() / "hooks"

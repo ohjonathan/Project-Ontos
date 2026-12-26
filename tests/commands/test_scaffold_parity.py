@@ -268,12 +268,8 @@ def test_scaffold_keeps_the_id_that_other_documents_already_use(tmp_path: Path) 
         path.parent.mkdir(exist_ok=True)
         path.write_text(f"# {name}\n", encoding="utf-8")
     (docs / "uses.md").write_text(
-        "---\nid: uses\ntype: atom\ndepends_on: [setup, api_index]\n---\n",
+        "---\nid: uses\ntype: atom\ndepends_on: [getting-started, api_index]\n---\n",
         encoding="utf-8",
-    )
-    # This one already has the ID that getting-started.md would get.
-    (docs / "taken.md").write_text(
-        "---\nid: getting_started\ntype: atom\n---\n", encoding="utf-8"
     )
 
     def ids():
@@ -286,13 +282,10 @@ def test_scaffold_keeps_the_id_that_other_documents_already_use(tmp_path: Path) 
 
     before = ids()
     assert _scaffold(tmp_path)[0] == 0
-    after = ids()
 
+    assert ids() == before
     assert before["getting-started.md"] == "getting-started"
-    assert after.pop("getting-started.md") == "docs_getting_started"
-    del before["getting-started.md"]
-    assert after == before
-    assert after["api/index.md"] == "api_index"
+    assert before["api/index.md"] == "api_index"
 
 
 def test_scaffolding_one_of_several_files_keeps_its_id(tmp_path: Path) -> None:

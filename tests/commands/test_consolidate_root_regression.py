@@ -749,3 +749,65 @@ def test_consolidate_preview_reports_a_linked_logs_folder(tmp_path, monkeypatch)
     assert results == [5, 5]
     assert len(list((project_root / "journal").glob("*.md"))) == 1
     assert not (project_root / "docs" / "archive").exists()
+
+
+def test_consolidate_keeps_an_archive_that_appears_at_the_prompt(tmp_path, monkeypatch):
+    project_root = _write_user_project(tmp_path)
+    log_path = _write_log(project_root, 1)
+    content = log_path.read_text(encoding="utf-8")
+    archive = project_root / "docs" / "archive" / "logs"
+    archive.mkdir(parents=True)
+    monkeypatch.chdir(project_root)
+
+    def someone_else_archives(prompt):
+        (archive / log_path.name).write_text("Someone else's log.\n", encoding="utf-8")
+        return "y"
+
+    monkeypatch.setattr("builtins.input", someone_else_archives)
+    exit_code, _ = consolidate_module._run_consolidate_command(
+        consolidate_module.ConsolidateOptions(by_age=True, days=0, quiet=True)
+    )
+
+    assert exit_code == 0
+    assert (archive / log_path.name).read_text(encoding="utf-8") == "Someone else's log.\n"
+    second = archive / f"{log_path.stem}-2.md"
+    assert second.read_text(encoding="utf-8") == content
+    history = project_root / "docs" / "strategy" / "decision_history.md"
+    assert second.name in history.read_text(encoding="utf-8")
+
+
+def test_consolidate_does_not_record_a_log_moved_away_at_the_prompt(tmp_path, monkeypatch):
+    project_root = _write_user_project(tmp_path)
+    log_path = _write_log(project_root, 1)
+    moved = project_root / "docs" / "moved.md"
+    monkeypatch.chdir(project_root)
+
+    def move_it_away(prompt):
+        log_path.rename(moved)
+        return "y"
+
+    monkeypatch.setattr("builtins.input", move_it_away)
+    exit_code, _ = consolidate_module._run_consolidate_command(
+        consolidate_module.ConsolidateOptions(by_age=True, days=0, quiet=True)
+    )
+
+    assert exit_code == 5
+    assert moved.exists()
+    history = project_root / "docs" / "strategy" / "decision_history.md"
+    assert history.read_text(encoding="utf-8") == CANONICAL_HISTORY
+
+
+def test_consolidate_skips_an_archive_name_that_a_broken_link_holds(tmp_path, monkeypatch):
+    project_root = _write_user_project(tmp_path)
+    log_path = _write_log(project_root, 1)
+    archive = project_root / "docs" / "archive" / "logs"
+    archive.mkdir(parents=True)
+    (archive / log_path.name).symlink_to("missing.md")
+    monkeypatch.chdir(project_root)
+
+    exit_code, _ = consolidate_module._run_consolidate_command(
+        consolidate_module.ConsolidateOptions(by_age=True, days=0, all=True, quiet=True)
+    )
+
+    assert exit_code == 0
+    assert (archive / f"{log_path.stem}-2.md").is_file()

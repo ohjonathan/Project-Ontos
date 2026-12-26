@@ -150,11 +150,6 @@ def _id_from_name(name: str) -> str:
     return name or _UNNAMED
 
 
-def is_generated_id(doc_id: str) -> bool:
-    """Whether an ID is spelled the way Ontos spells the IDs it generates."""
-    return _id_from_name(doc_id) == doc_id
-
-
 def generate_unique_ids(
     paths: Iterable[Path], taken: Iterable[str] = ()
 ) -> Dict[Path, str]:

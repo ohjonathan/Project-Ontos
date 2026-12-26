@@ -6,7 +6,8 @@ replacing files.  If the process exits mid-commit, the next CLI or MCP rename
 restores those bytes while holding the workspace lock.
 
 The journal lies in the working tree, so it can also come from someone else's
-repository. Recovery therefore only touches Markdown files outside ``.git``.
+repository. Recovery therefore needs Git to call it untracked, and only touches
+Markdown files outside ``.git``.
 It changes a file only while that file holds exactly the renamed text, so work
 done after the interruption is never overwritten.
 """
@@ -14,7 +15,6 @@ done after the interruption is never overwritten.
 from __future__ import annotations
 
 import base64
-import glob
 import hashlib
 import json
 import logging
@@ -27,8 +27,9 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from uuid import uuid4
 
-from ontos.core.context import FileChangedError
+from ontos.core.context import FileChangedError, SessionContext, _DirectoryAnchor
 from ontos.core.errors import OntosUserError
+from ontos.core.git import is_untracked
 from ontos.core.paths import is_git_internal, is_inside
 
 
@@ -47,12 +48,8 @@ def _journal_path(root: Path) -> Path:
 
 
 def _fsync_directory(path: Path) -> None:
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-    fd = os.open(path, flags)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    """Best effort: Windows cannot open a folder."""
+    SessionContext._fsync_anchor(_DirectoryAnchor(path))
 
 
 def _write_temp(path: Path, content: bytes, mode: int, token: str = "") -> Path:
@@ -81,7 +78,7 @@ class RenameTransaction:
     root: Path
     journal: Path
     staging_token: str
-    destinations: Tuple[Path, ...]
+    entries: Tuple[_JournalEntry, ...]
 
     @classmethod
     def prepare(
@@ -99,17 +96,14 @@ class RenameTransaction:
             )
 
         entries = []
-        destinations = []
         seen = set()
         resolved = [(Path(path).resolve(), old, new) for path, old, new in changes]
         for candidate, old_text, new_text in sorted(resolved, key=lambda item: str(item[0])):
             if candidate in seen:
                 raise ValueError(f"Duplicate rename destination: {candidate}")
             seen.add(candidate)
-            try:
-                relative = candidate.relative_to(root)
-            except ValueError as exc:
-                raise ValueError(f"Rename destination escapes workspace: {candidate}") from exc
+            if not candidate.is_relative_to(root):
+                raise ValueError(f"Rename destination escapes workspace: {candidate}")
             if candidate.is_symlink() or not candidate.is_file():
                 raise ValueError(f"Rename destination is not a regular file: {candidate}")
             content = candidate.read_bytes()
@@ -117,15 +111,8 @@ class RenameTransaction:
                 raise FileChangedError(
                     candidate, "Nothing was changed; run the rename again."
                 )
-            destinations.append(candidate)
-            entries.append(
-                {
-                    "path": relative.as_posix(),
-                    "content_b64": base64.b64encode(content).decode("ascii"),
-                    "new_sha256": hashlib.sha256(new_text.encode("utf-8")).hexdigest(),
-                    "mode": stat.S_IMODE(candidate.stat().st_mode),
-                }
-            )
+            new_sha256 = hashlib.sha256(new_text.encode("utf-8")).hexdigest()
+            entries.append(_JournalEntry(candidate, content, new_sha256))
 
         staging_token = uuid4().hex
         payload = {
@@ -133,7 +120,14 @@ class RenameTransaction:
             "operation": "rename",
             "state": "prepared",
             "staging_token": staging_token,
-            "entries": entries,
+            "entries": [
+                {
+                    "path": entry.path.relative_to(root).as_posix(),
+                    "content_b64": base64.b64encode(entry.content).decode("ascii"),
+                    "new_sha256": entry.new_sha256,
+                }
+                for entry in entries
+            ],
         }
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n"
         temp = _write_temp(journal, encoded.encode("utf-8"), 0o600)
@@ -147,14 +141,11 @@ class RenameTransaction:
             root=root,
             journal=journal,
             staging_token=staging_token,
-            destinations=tuple(destinations),
+            entries=tuple(entries),
         )
 
     def complete(self) -> None:
-        _cleanup_staging_artifacts(
-            self.destinations,
-            staging_token=self.staging_token,
-        )
+        _cleanup_staging_artifacts(self.entries, self.staging_token)
         self.journal.unlink(missing_ok=True)
         _fsync_directory(self.journal.parent)
 
@@ -163,14 +154,15 @@ class RenameTransaction:
 
         ``unwritten`` is a file that stopped the rename before it was replaced.
         """
-        _, changed = _restore(self.root, self.journal, always_undo=True)
+        _, changed, kept = _restore(self.root, self.journal, always_undo=True)
         changed = [path for path in changed if path != unwritten]
+        where = _where_text_is_kept(kept, self.root)
         if not changed:
-            return "Nothing was changed; run the rename again."
+            return f"Nothing was changed; run the rename again.{where}"
         return (
             "The rename was undone, except in files that changed while it ran: "
             f"{_name_some(changed, self.root)}. Check which ID they use, then "
-            f"run the rename again.{_where_text_is_kept(changed, self.root)}"
+            f"run the rename again.{where}"
         )
 
 
@@ -189,7 +181,14 @@ def recover_rename_transaction(root: Path) -> List[Path]:
     if not journal.exists():
         return []
 
-    restored, changed = _restore(root, journal, always_undo=False)
+    if not is_untracked(root, JOURNAL_RELATIVE_PATH):
+        raise _journal_error(
+            "may come from someone else, because Git does not list it as untracked. "
+            f"If it is yours, run git rm --cached {JOURNAL_RELATIVE_PATH.as_posix()} "
+            "and try again"
+        )
+
+    restored, changed, kept = _restore(root, journal, always_undo=False)
     if changed:
         what = (
             "and is now undone, except in files that changed since"
@@ -199,30 +198,31 @@ def recover_rename_transaction(root: Path) -> List[Path]:
         raise OntosUserError(
             f"An earlier rename was interrupted, {what}: "
             f"{_name_some(changed, root)}. Check which ID they use, then run the "
-            f"rename again.{_where_text_is_kept(changed, root)}",
+            f"rename again.{_where_text_is_kept(kept, root)}",
             code="E_RENAME_INTERRUPTED",
         )
     return restored
 
 
-def _kept_copies(paths: Sequence[Path]) -> List[Path]:
-    """The hidden backups that are the only copy of a missing file."""
-    return [
-        backup
-        for path in paths
-        if not path.exists() and path.parent.is_dir()
-        for backup in sorted(path.parent.glob("." + glob.escape(path.name) + ".*.bak"))
-        if backup.stat().st_size
-    ]
+def _kept_copies(entries: Sequence[_JournalEntry], token: str) -> Dict[Path, Path]:
+    """The hidden backups whose text is nowhere else, and the files they are of."""
+    originals = {entry.path: entry.content for entry in entries}
+    kept = {}
+    for path, backup in _staging_artifacts(originals, token):
+        if backup.suffix == ".bak":
+            text = backup.read_bytes()
+            elsewhere = [originals[path], path.read_bytes()] if path.is_file() else []
+            if text and text not in elsewhere:
+                kept[backup] = path
+    return kept
 
 
-def _where_text_is_kept(changed: Sequence[Path], root: Path) -> str:
-    kept = _kept_copies(changed)
+def _where_text_is_kept(kept: Dict[Path, Path], root: Path) -> str:
     if not kept:
         return ""
     return (
-        f" Files that are missing now still have a copy: {_name_some(kept, root)}. "
-        "Rename it back, or delete it if you do not need it."
+        f" Text that is missing from them is still in {_name_some(list(kept), root)}. "
+        "Take back what you need, then delete the copy."
     )
 
 
@@ -242,7 +242,6 @@ class _JournalEntry:
     path: Path
     content: bytes
     new_sha256: Optional[str]
-    mode: int
 
     def state(self) -> _FileState:
         try:
@@ -258,8 +257,9 @@ class _JournalEntry:
 
 def _restore(
     root: Path, journal: Path, *, always_undo: bool
-) -> Tuple[List[Path], List[Path]]:
-    """Return the files that were put back, and those that someone changed."""
+) -> Tuple[List[Path], List[Path], Dict[Path, Path]]:
+    """Return the files that were put back, those that someone changed, and the
+    hidden copies that stay."""
     if journal.is_symlink() or not journal.is_file():
         raise _journal_error("is not a regular file")
 
@@ -318,16 +318,19 @@ def _restore(
         if state is _FileState.CHANGED:
             changed.append(entry.path)
 
+    kept: Dict[Path, Path] = {}
     if staging_token is not None:
-        _cleanup_staging_artifacts(paths, staging_token=staging_token)
+        kept = _cleanup_staging_artifacts(entries, staging_token)
+    changed.extend(path for path in kept.values() if path not in changed)
     journal.unlink()
     _fsync_directory(journal.parent)
-    return restored, changed
+    return restored, changed, kept
 
 
 def _put_back(entry: _JournalEntry, token: str) -> _FileState:
     """Replace a renamed file, unless it changes first. Return what it was."""
-    temp = _write_temp(entry.path, entry.content, entry.mode, token)
+    mode = stat.S_IMODE(entry.path.stat().st_mode)
+    temp = _write_temp(entry.path, entry.content, mode, token)
     try:
         state = entry.state()
         if state is _FileState.RENAMED:
@@ -347,9 +350,7 @@ def _put_back_moved_files(paths: Sequence[Path], token: str) -> Set[Path]:
     """
     staged: Set[Path] = set()
     backups: Dict[Path, Path] = {}
-    for artifact in _staging_artifacts(paths, token):
-        name = artifact.name.split(f".{token}.")[0][1:]
-        path = artifact.with_name(name)
+    for path, artifact in _staging_artifacts(paths, token):
         if artifact.suffix == ".tmp":
             staged.add(path)
         elif artifact.stat().st_size:
@@ -406,12 +407,7 @@ def _read_journal(
             content = base64.b64decode(raw["content_b64"], validate=True)
         except Exception as exc:
             raise _journal_error("contains an invalid backup") from exc
-        mode = raw.get("mode")
-        if not isinstance(mode, int):
-            mode = destination.stat().st_mode if destination.exists() else 0o644
-        entries.append(
-            _JournalEntry(destination, content, raw.get("new_sha256"), mode & 0o777)
-        )
+        entries.append(_JournalEntry(destination, content, raw.get("new_sha256")))
     return entries, staging_token
 
 
@@ -423,8 +419,10 @@ def _valid_staging_token(value: object) -> bool:
     )
 
 
-def _staging_artifacts(destinations: Iterable[Path], token: str) -> List[Path]:
-    """List the hidden .tmp and .bak files that this rename made for the files."""
+def _staging_artifacts(
+    destinations: Iterable[Path], token: str
+) -> List[Tuple[Path, Path]]:
+    """List the files with the hidden .tmp and .bak files this rename made for them."""
     pattern = re.compile(
         rf"\.(.+)\.{token}\.[0-9a-f]{{{_STAGING_NONCE_LENGTH}}}\.(?:tmp|bak)"
     )
@@ -451,23 +449,25 @@ def _staging_artifacts(destinations: Iterable[Path], token: str) -> List[Path]:
                 and not candidate.is_symlink()
                 and candidate.is_file()
             ):
-                artifacts.append(candidate)
+                artifacts.append((directory / match.group(1), candidate))
     return artifacts
 
 
 def _cleanup_staging_artifacts(
-    destinations: Sequence[Path],
-    *,
-    staging_token: str,
-) -> None:
-    """Best-effort removal of token-bound artifacts for touched paths only."""
+    entries: Sequence[_JournalEntry], staging_token: str
+) -> Dict[Path, Path]:
+    """Best-effort removal of token-bound artifacts for touched paths only.
+
+    Returns the copies that stay, because their text is nowhere else.
+    """
 
     if not _valid_staging_token(staging_token):
         raise RuntimeError("Invalid transaction staging token")
 
     changed_directories: Set[Path] = set()
-    kept = set(_kept_copies(destinations))
-    for candidate in _staging_artifacts(destinations, staging_token):
+    kept = _kept_copies(entries, staging_token)
+    paths = [entry.path for entry in entries]
+    for _, candidate in _staging_artifacts(paths, staging_token):
         if candidate in kept:
             continue
         try:
@@ -482,11 +482,5 @@ def _cleanup_staging_artifacts(
         changed_directories.add(candidate.parent)
 
     for directory in sorted(changed_directories, key=str):
-        try:
-            _fsync_directory(directory)
-        except OSError as exc:
-            logger.warning(
-                "Unable to sync rename staging directory %s: %s",
-                directory,
-                exc,
-            )
+        _fsync_directory(directory)
+    return kept

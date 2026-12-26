@@ -380,31 +380,28 @@ class SessionContext:
                             )
                         )
                 elif op.operation == FileOperation.MOVE:
+                    assert op.destination is not None
                     try:
                         source_anchor = anchor_for(op.path, create=False)
                     except FileNotFoundError:
-                        continue
+                        raise FileChangedError(op.path, "") from None
                     source_binding = self._existing_regular_binding(
                         source_anchor,
                         op.path.name,
                         "move source",
                     )
-                    if source_binding is not None:
-                        assert op.destination is not None
-                        final_anchor = anchor_for(
-                            op.destination,
-                            create=True,
+                    if source_binding is None:
+                        raise FileChangedError(op.path, "")
+                    staged.append(
+                        _CommitRecord(
+                            op.operation,
+                            op.path,
+                            destination=op.destination,
+                            final_anchor=anchor_for(op.destination, create=True),
+                            source_anchor=source_anchor,
+                            source_binding=source_binding,
                         )
-                        staged.append(
-                            _CommitRecord(
-                                op.operation,
-                                op.path,
-                                destination=op.destination,
-                                final_anchor=final_anchor,
-                                source_anchor=source_anchor,
-                                source_binding=source_binding,
-                            )
-                        )
+                    )
 
             # Phase 2: mutate entries relative to pinned parent handles. A
             # concurrent rename or symlink swap can invalidate the visible
@@ -431,6 +428,8 @@ class SessionContext:
                     )
                 if final_info is None and record.expected is not None:
                     raise FileChangedError(record.path, "")
+                if final_info is not None and record.operation == FileOperation.MOVE:
+                    raise FileExistsError(f"move destination already exists: {final}")
                 if final_info is not None:
                     if record.operation == FileOperation.DELETE:
                         assert record.source_binding is not None

@@ -25,7 +25,13 @@ from ontos.core.schema import serialize_frontmatter, validate_document_id
 from ontos.core.rename_transaction import RenameTransaction, recover_rename_transaction
 from ontos.core.types import DocumentData
 from ontos.io.config import load_project_config
-from ontos.io.files import DocumentLoadIssue, find_project_root, load_documents, scan_documents
+from ontos.io.files import (
+    DocumentLoadIssue,
+    find_project_root,
+    load_documents,
+    lost_file_name_id,
+    scan_documents,
+)
 from ontos.io.scan_scope import ScanScope, collect_scoped_documents, resolve_scan_scope
 from ontos.io.yaml import parse_frontmatter_content
 from ontos.mcp.locking import workspace_lock
@@ -171,7 +177,11 @@ def rename_command(options: RenameOptions) -> int:
             repo_root = find_project_root()
             with workspace_lock(repo_root) as lock_guard:
                 undone = recover_rename_transaction(repo_root)
-                return _rename_command_locked(options, lock_guard, len(undone))
+                try:
+                    return _rename_command_locked(options, lock_guard, len(undone))
+                except KeyboardInterrupt:
+                    recover_rename_transaction(repo_root)  # leave no record of it
+                    raise
         except OntosUserError:
             raise
         except Exception as exc:
@@ -500,6 +510,13 @@ def build_rename_plan(
                     ".ontos-internal. Use --scope library."
                 ),
             )
+
+    lost = lost_file_name_id(docs, {old_docs[0].filepath: new_id})
+    if lost:
+        return None, RenameError(
+            code="file_name_id_lost",
+            message=f"{lost} Give it an id with `ontos scaffold` first.",
+        )
 
     if load_issues is not None:
         sightings = _scan_parse_failed_files_for_target(

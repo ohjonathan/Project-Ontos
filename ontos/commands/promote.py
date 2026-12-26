@@ -17,7 +17,7 @@ from ontos.core.curation import (
     promote_to_full,
     level_marker,
 )
-from ontos.core.context import SessionContext
+from ontos.core.context import FileChangedError, SessionContext
 from ontos.io.config import load_project_config
 from ontos.io.files import (
     find_project_root,
@@ -135,11 +135,9 @@ def apply_promotion(
     try:
         content = read_utf8_for_mutation(filepath)
         if load_document(filepath, parse_frontmatter_content).frontmatter != frontmatter:
-            output.error(
-                f"The header of {filepath} was edited meanwhile. It was left as it "
-                "is; run the command again."
+            raise FileChangedError(
+                filepath, "It was left as it is; run the command again."
             )
-            return False
         new_fm, summary_seed = promote_to_full(
             frontmatter,
             depends_on=depends_on,
@@ -155,7 +153,7 @@ def apply_promotion(
         
         ctx.buffer_write(filepath, new_content, expected=content)
         return True
-    except InvalidDocumentEncodingError:
+    except (FileChangedError, InvalidDocumentEncodingError):
         raise
     except Exception as e:
         output.error(f"Failed to promote {filepath}: {e}")
@@ -208,6 +206,7 @@ def _run_promote_command(options: PromoteOptions) -> Tuple[int, str]:
         if fatal:
             return 5, "Document load failed"
 
+    names = {doc.filepath: doc_id for doc_id, doc in load_result.documents.items()}
     promotable = []
     for doc_id, doc in load_result.documents.items():
         info = get_curation_info(doc.frontmatter)
@@ -234,7 +233,7 @@ def _run_promote_command(options: PromoteOptions) -> Tuple[int, str]:
                     rel = f # Fallback to absolute if not under root
                 marker = level_marker(info.level)
                 ready = "✓ ready" if info.promotable else "○ needs work"
-                print(f"  {marker} {fm.get('id'):<30} {ready}")
+                print(f"  {marker} {names[f]:<30} {ready}")
                 if not info.promotable:
                     for blocker in info.promotion_blockers[:2]:
                         print(f"      → {blocker}")
@@ -271,6 +270,8 @@ def _run_promote_command(options: PromoteOptions) -> Tuple[int, str]:
         if success_count > 0:
             try:
                 ctx.commit()
+            except FileChangedError:
+                raise
             except Exception as exc:
                 output.error(f"Failed to commit promoted documents: {exc}")
                 return 5, f"Commit failed: {exc}"
@@ -290,7 +291,7 @@ def _run_promote_command(options: PromoteOptions) -> Tuple[int, str]:
         info = get_curation_info(fm)
         if info.level >= CurationLevel.FULL:
             continue
-        doc_id = fm.get('id', 'unknown')
+        doc_id = fm.get('id', names[f])
         doc_type = fm.get('type', 'unknown')
         
         print(f"\n{'='*60}")
@@ -354,6 +355,8 @@ def _run_promote_command(options: PromoteOptions) -> Tuple[int, str]:
         # Write now, so a later question cannot cost the answers so far.
         try:
             ctx.commit()
+        except FileChangedError:
+            raise
         except Exception as exc:
             output.error(f"Failed to write {f}: {exc}")
             return 5, f"Commit failed: {exc}"

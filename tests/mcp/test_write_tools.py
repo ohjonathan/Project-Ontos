@@ -954,3 +954,23 @@ def test_scaffold_refuses_a_name_that_ontos_never_reads(tmp_path, name):
 
     assert result.structuredContent["error"]["error_code"] == "E_INVALID_PATH"
     assert not (root / "docs" / name).exists()
+
+
+def test_log_session_does_not_write_through_a_broken_link(tmp_path):
+    from datetime import datetime
+
+    root = create_workspace(tmp_path)
+    logs = root / "docs" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    link = logs / f"{datetime.now():%Y-%m-%d}_my-work.md"
+    link.symlink_to("../../elsewhere.sh")
+
+    result = _call(
+        build_server(root),
+        "log_session",
+        {"title": "My work", "event_type": "chore", "source": "mcp", "branch": "main", "body": ""},
+    )
+
+    assert result.isError is True
+    assert "already exists" in result.content[0].text
+    assert not (root / "elsewhere.sh").exists()

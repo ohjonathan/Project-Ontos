@@ -18,7 +18,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, Tool as MCPTool, ToolAnnotations
 
 from ontos.core.errors import OntosInternalError, OntosUserError
-from ontos.core.paths import is_git_internal
+from ontos.core.paths import is_inside
 from ontos.io.config import load_project_config
 from ontos.io.snapshot import create_snapshot
 from ontos.mcp._types import PortfolioIndexLike
@@ -1022,7 +1022,7 @@ def _render_instructions(
             " This server is read-only: persistent graph export is disabled, "
             "so omit `export_to_file` to receive exports in memory. At session "
             "end use the CLI fallback "
-            "`ontos log -e \"slug\"` if you need to archive work."
+            "`ontos log --title \"session-title\"` if you need to archive work."
         )
     else:
         instructions += (
@@ -1051,15 +1051,18 @@ def _log_usage(cache: SnapshotCache, tool_name: str) -> None:
         return
 
     raw_path = cache.config.mcp.usage_log_path or DEFAULT_USAGE_LOG_PATH
-    usage_path = Path(raw_path).expanduser()
+    usage_path = cache.workspace_root / Path(raw_path).expanduser()
     # The path comes from the project, which may be someone else's.
-    target = usage_path.resolve()
-    if target.suffix != ".jsonl" or is_git_internal(target):
+    if usage_path != Path(DEFAULT_USAGE_LOG_PATH).expanduser() and not (
+        usage_path.resolve().suffix == ".jsonl"
+        and is_inside(usage_path, cache.workspace_root)
+    ):
         if raw_path not in _REFUSED_USAGE_LOGS:
             _REFUSED_USAGE_LOGS.add(raw_path)
             print(
-                f"[ontos-mcp] Usage is not logged: usage_log_path must name a "
-                f".jsonl file outside .git, not {raw_path}",
+                f"[ontos-mcp] Usage is not logged: usage_log_path must be "
+                f"{DEFAULT_USAGE_LOG_PATH} or a .jsonl file in the project, "
+                f"not {raw_path}",
                 file=sys.stderr,
             )
         return

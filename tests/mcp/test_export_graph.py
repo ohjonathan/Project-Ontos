@@ -82,3 +82,14 @@ def test_a_failed_export_leaves_nothing_behind(tmp_path, monkeypatch):
         tools.export_graph(cache, export_to_file="new.json")
 
     assert not (root / "new.json").exists()
+
+
+@pytest.mark.parametrize("target", ["folder.json", "docs/kernel.md/new.json"])
+def test_export_graph_names_a_target_it_cannot_create(tmp_path, target):
+    root = create_workspace(tmp_path)
+    (root / "folder.json").mkdir()
+
+    with pytest.raises(OntosUserError) as caught:
+        tools.export_graph(build_cache(root), export_to_file=target)
+
+    assert caught.value.code == "E_INVALID_PATH"

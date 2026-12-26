@@ -1,0 +1,221 @@
+"""IDs: which one a file gets, keeps or may not take."""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests.commands.test_rename import _init_git_repo, _init_repo, _run_ontos, _write_doc
+from tests.commands.test_scaffold_parity import _init_scaffold_workspace, _scaffold
+from tests.commands.test_promote_parity import _two_drafts
+from tests.mcp.test_write_tools import _call, _error_code
+from tests.mcp_helpers import build_server, create_workspace
+
+
+def test_rename_stops_when_a_file_without_an_id_would_lose_its_name(tmp_path: Path):
+    _init_repo(tmp_path)
+    docs = tmp_path / "docs"
+    _write_doc(docs / "target.md", "index")
+    _write_doc(docs / "api" / "index.md", None)
+    _write_doc(docs / "reader.md", "reader", depends_on="[index, api_index]")
+    _init_git_repo(tmp_path)
+
+    result = _run_ontos(tmp_path, "rename", "index", "overview", "--apply")
+
+    assert result.returncode == 2
+    assert str(Path("api") / "index.md") in result.stderr
+    assert "id: index\n" in (docs / "target.md").read_text(encoding="utf-8")
+    assert _run_ontos(tmp_path, "map").returncode == 0
+
+
+@pytest.mark.parametrize("first, second", [("api", "guides"), ("guides", "api")])
+def test_scaffold_stops_when_the_other_file_would_lose_its_id(
+    tmp_path: Path, capsys, first: str, second: str
+) -> None:
+    from ontos.core.config import OntosConfig
+    from ontos.io.scan_scope import load_all_documents
+
+    _init_scaffold_workspace(tmp_path)
+    docs = tmp_path / "docs"
+    files = [docs / folder / "index.md" for folder in (first, second)]
+    for path in files:
+        path.parent.mkdir()
+        path.write_text("# Hello\n", encoding="utf-8")
+    (docs / "uses.md").write_text(
+        "---\nid: uses\ntype: atom\ndepends_on: [api_index, guides_index]\n---\n",
+        encoding="utf-8",
+    )
+
+    assert _scaffold(tmp_path, files[0])[0] == 2
+    assert f"{second}_index" in "".join(capsys.readouterr())
+    assert files[0].read_text(encoding="utf-8") == "# Hello\n"
+
+    assert _scaffold(tmp_path, *files)[0] == 0
+    assert set(load_all_documents(tmp_path, OntosConfig())) == {
+        "api_index", "guides_index", "uses"
+    }
+
+
+def test_scaffold_document_finds_a_duplicate_id_with_spaces(tmp_path):
+    root = create_workspace(tmp_path)
+    content = "---\nid: ' kernel_doc '\n---\n"
+
+    result = _call(
+        build_server(root), "scaffold_document", {"path": "docs/new.md", "content": content}
+    )
+
+    assert _error_code(result) == "E_DUPLICATE_ID"
+    assert not (root / "docs/new.md").exists()
+
+
+def test_promote_check_names_files_without_an_id(tmp_path, monkeypatch, capsys):
+    from ontos.commands.promote import PromoteOptions, promote_command
+
+    (tmp_path / ".ontos.toml").write_text("[ontos]\nversion = '3.0'\n", encoding="utf-8")
+    for folder in ("api", "guides"):
+        path = tmp_path / "docs" / folder / "index.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("# Hello\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    assert promote_command(PromoteOptions(check=True)) == 1
+
+    shown = capsys.readouterr().out
+    assert "api_index" in shown and "guides_index" in shown
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "---\ntitle: Reader\ntags: [guide]\n...\n\n# Reader\n",
+        "---\ntitle: Reader\n\n# Reader\n",
+        "---\r\ntitle: Reader\r\n ---\r\n# Reader\r\n",
+        '+++\ntitle = "Reader"\n+++\n# Reader\n',
+    ],
+    ids=["dots", "not closed", "indented", "toml"],
+)
+def test_an_unclear_header_is_refused(document):
+    from ontos.core.frontmatter_edit import add_header_fields
+
+    with pytest.raises(ValueError, match="header"):
+        add_header_fields(document, {"id": "guide"})
+
+
+def test_a_line_at_the_top_is_not_a_header():
+    from ontos.core.frontmatter_edit import add_header_fields
+
+    text = "---\n\nNote: only a line.\n"
+    assert add_header_fields(text, {"id": "guide"}) == f"---\nid: guide\n---\n\n{text}"
+
+
+@pytest.mark.parametrize("value", ["", '""', '"not valid!"', "42"])
+def test_scaffold_reports_an_id_that_is_not_valid(tmp_path: Path, value: str) -> None:
+    _init_scaffold_workspace(tmp_path)
+    path = tmp_path / "docs" / "note.md"
+    path.write_text(f"---\nid: {value}\n---\n# Note\n", encoding="utf-8")
+
+    exit_code, options = _scaffold(tmp_path)
+
+    assert exit_code == 2
+    assert "note.md" in options.runtime_failures[0]
+
+
+def test_hidden_folders_are_skipped_below_a_folder_named_ontos(tmp_path: Path) -> None:
+    root = tmp_path / "my.ontos"
+    root.mkdir()
+    _init_scaffold_workspace(root)
+    for name in (".github/PULL.md", ".ontos-internal/note.md", "docs/note.md"):
+        (root / name).parent.mkdir(exist_ok=True)
+        (root / name).write_text("# Hello\n", encoding="utf-8")
+
+    _, options = _scaffold(root, root)
+
+    shown = {path.relative_to(root.resolve()).as_posix() for path in options.changed}
+    assert shown == {".ontos-internal/note.md", "docs/note.md"}
+
+
+@pytest.mark.parametrize("name", ["getting-started", "Setup", "v1.2", "2025-01-01"])
+def test_scaffold_writes_the_file_name_if_it_is_a_valid_id(tmp_path: Path, name: str) -> None:
+    from ontos.io.yaml import parse_frontmatter_content
+
+    _init_scaffold_workspace(tmp_path)
+    path = tmp_path / "docs" / f"{name}.md"
+    path.write_text("# Hello\n", encoding="utf-8")
+
+    assert _scaffold(tmp_path)[0] == 0
+    header, _ = parse_frontmatter_content(path.read_text(encoding="utf-8"))
+    assert header["id"] == name
+
+
+def test_stub_never_replaces_a_file_that_just_appeared(tmp_path, monkeypatch):
+    from ontos.commands import stub
+    from ontos.core.errors import OntosUserError
+
+    (tmp_path / ".ontos.toml").write_text("[ontos]\nversion = '3.0'\n", encoding="utf-8")
+    target = tmp_path / "docs" / "new.md"
+    target.parent.mkdir()
+    load_all_documents = stub.load_all_documents
+
+    def slow_load(*args, **kwargs):
+        target.write_text("Saved by an editor.\n", encoding="utf-8")
+        return load_all_documents(*args, **kwargs)
+
+    monkeypatch.setattr(stub, "load_all_documents", slow_load)
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(OntosUserError) as caught:
+        stub.stub_command(
+            stub.StubOptions(goal="Goal", doc_type="atom", id="fresh", output=target)
+        )
+
+    assert caught.value.code == "E_FILE_EXISTS"
+    assert target.read_text(encoding="utf-8") == "Saved by an editor.\n"
+
+
+def test_init_names_the_files_it_could_not_scaffold(tmp_path, capsys):
+    from ontos.commands.init import _run_scaffold
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "good.md").write_text("# Good\n", encoding="utf-8")
+    (docs / "broken.md").write_text("---\ntitle: [a\n---\n", encoding="utf-8")
+
+    _run_scaffold(tmp_path, [docs])
+
+    shown = capsys.readouterr().err
+    assert "docs/broken.md: Invalid YAML" in shown
+
+
+def test_promote_refuses_a_header_edited_meanwhile(tmp_path, monkeypatch, capsys):
+    from ontos.cli import main
+
+    _, second = _two_drafts(tmp_path)
+    prompts = []
+
+    def answer(prompt=""):
+        prompts.append(prompt)
+        if len(prompts) == 4:  # "Promote this document?" for the second one
+            second.write_text(
+                "---\nid: b\ntype: atom\nstatus: active\n---\n", encoding="utf-8"
+            )
+        return "y" if "Promote" in prompt else "b"
+
+    monkeypatch.setattr("builtins.input", answer)
+    monkeypatch.setattr(sys, "argv", ["ontos", "promote"])
+    monkeypatch.chdir(tmp_path)
+
+    assert main() == 2
+
+    captured = capsys.readouterr()
+    assert "Promoted: a" in captured.out
+    assert "run the command again" in captured.err
+    assert "status: active" in second.read_text(encoding="utf-8")
+
+
+def test_scaffold_says_why_it_stopped(tmp_path, monkeypatch, capsys):
+    from ontos.cli import main
+
+    monkeypatch.setattr("ontos.commands.scaffold.find_project_root", lambda: (_ for _ in ()).throw(FileNotFoundError("No Ontos project found.")))
+    monkeypatch.setattr(sys, "argv", ["ontos", "scaffold"])
+    assert main() == 2
+    assert "No Ontos project" in capsys.readouterr().err

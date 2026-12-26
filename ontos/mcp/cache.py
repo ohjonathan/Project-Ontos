@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 import threading
 import time
@@ -266,6 +267,16 @@ class SnapshotCache:
 
                 rel_target = resolved_target.relative_to(self.workspace_root).as_posix()
                 fingerprints[f"path::{rel_target}"] = self._stat_fingerprint(resolved_target)
+
+            # A dependency that is not an ID may be a file, now or later. Only
+            # whether it is there matters.
+            for dep in doc.depends_on:
+                if dep not in snapshot.documents:
+                    for folder in (self.workspace_root, doc.filepath.parent):
+                        path = folder / dep
+                        fingerprints[f"dependency::{path}"] = (
+                            (0, 0) if os.path.exists(path) else None
+                        )
 
         return fingerprints
 

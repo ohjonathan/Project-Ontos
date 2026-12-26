@@ -16,6 +16,7 @@ from ontos.commands.map import (
     GenerateMapOptions,
     build_map_config,
     generate_context_map,
+    skipped_files,
 )
 from ontos.core.config import required_version_incompatibility
 from ontos.core.content_hash import compute_content_hash
@@ -163,7 +164,15 @@ def activate(
         view.config.ontos.required_version,
         ontos.__version__,
     )
-    if version_issue:
+    load_result = view.snapshot.load_result
+    skipped = skipped_files(load_result, view.workspace_root) if load_result else []
+    problem = version_issue
+    if not problem and skipped and not view.snapshot.documents:
+        problem = (
+            "None of the documents could be loaded. "
+            f"Fix {skipped[0][0]}: {skipped[0][1]}"
+        )
+    if problem:
         setattr(cache, "activation_performed", False)
         return {
             "status": "not_usable",
@@ -173,8 +182,10 @@ def activate(
             "loaded_ids": [],
             "recommendation": (
                 "halt; retry activation with a compatible Ontos installation"
+                if version_issue
+                else "halt; repair the documents, then retry activation"
             ),
-            "reason": version_issue,
+            "reason": problem,
             "warnings_total": 0,
             "warnings_truncated": False,
             "warning_groups": [],
@@ -411,6 +422,8 @@ def export_graph(
                 f"File already exists: {rel_path}. Choose a new file name.",
                 code="E_FILE_EXISTS",
             ) from exc
+        except ValueError as exc:  # a folder, or a path below a file
+            raise OntosUserError(str(exc), code="E_INVALID_PATH") from exc
         return {
             "success": True,
             "path": rel_path,
