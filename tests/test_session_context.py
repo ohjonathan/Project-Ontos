@@ -6,7 +6,6 @@ Tests the v2.8 refactoring deliverables:
 - Backwards compatibility (old imports reference same objects as new)
 """
 
-import fcntl
 import inspect
 from multiprocessing import Event, Process
 import os
@@ -21,6 +20,8 @@ from ontos.core.context import SessionContext, FileOperation, PendingWrite
 
 
 def _hold_lock(lock_path: str, ready: Event, release: Event) -> None:
+    import fcntl
+
     with Path(lock_path).open("a+", encoding="utf-8") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         ready.set()
@@ -1388,6 +1389,7 @@ class TestFileLocking:
 
     def test_acquire_lock_timeout_when_busy(self, tmp_path):
         """Lock acquisition should timeout while another process holds flock."""
+        pytest.importorskip("fcntl")
         lock_path = tmp_path / ".ontos.lock"
         ready = Event()
         release = Event()
