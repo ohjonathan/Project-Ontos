@@ -263,3 +263,34 @@ def test_scaffold_respects_configured_skip_patterns(repo: Repo) -> None:
     repo.ontos("scaffold", "--apply")
     assert vendored.read_text(encoding="utf-8") == "# Vendored\n"
     assert "id: plan" in repo.read("docs/plan.md")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "activate",
+        "map --json",
+        "scaffold --apply",
+        "stub --goal g --type atom --id s1 --output docs/s1.md",
+        "log --title abc",
+    ],
+)
+def test_piped_output_is_utf8(tmp_path, command):
+    """A Windows pipe uses a code page that has neither the letter nor the symbols."""
+    root = tmp_path / "\u0141ukasz"
+    (root / "docs").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    (root / ".ontos.toml").write_text('[ontos]\nversion = "3.0"\n', encoding="utf-8")
+    header = "---\nid: k1\ntype: kernel\nstatus: active\n---\n"
+    (root / "docs" / "k1.md").write_text(f"{header}# K\n", encoding="utf-8")
+    (root / "docs" / "plain.md").write_text("# Plain\n", encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, "-m", "ontos", *command.split()],
+        cwd=root,
+        capture_output=True,
+        env={**os.environ, "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"},
+    )
+
+    assert result.returncode == 0, result.stderr
+    result.stdout.decode("utf-8")

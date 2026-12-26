@@ -17,6 +17,7 @@ Semantics (v4.1 Track B):
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import Optional, Tuple
@@ -43,7 +44,8 @@ def is_workspace_clean(
             ["git", "status", "--porcelain"],
             cwd=str(root),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
         )
@@ -112,13 +114,12 @@ def find_hooks_folder(root: Path, *, timeout: float = 5.0) -> Tuple[Path, bool]:
             ],
             cwd=str(root),
             capture_output=True,
-            text=True,
             timeout=timeout,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return fallback
-    lines = result.stdout.splitlines()
+    lines = os.fsdecode(result.stdout).splitlines()
     if result.returncode != 0 or len(lines) != 3:
         return fallback
     git_dir, common, hooks = (root / line for line in lines)

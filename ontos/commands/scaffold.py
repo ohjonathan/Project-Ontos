@@ -260,7 +260,7 @@ def _choose_ids(
         reason = reason.replace(f"{root}{os.sep}", "")
         same_name = [other for other in ids if other.stem == path.stem]
         if not same_name:
-            raise ValueError(reason)
+            raise ValueError(f"{reason} Add `id: {lost_id}` to its header first.")
         for other in same_name:
             del ids[other]
         failures.append(

@@ -925,3 +925,40 @@ def test_the_fallback_keeps_the_link_to_the_venv_python(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "executable", str(link))
 
     assert resolve_ontos_launcher() == (str(link), ["-m", "ontos"])
+
+
+def test_a_program_in_the_project_is_never_the_launcher(tmp_path, monkeypatch):
+    from ontos.core import mcp_shared
+
+    monkeypatch.chdir(tmp_path)
+    # On Windows, which() searches the current folder first, even with path=.
+    monkeypatch.setattr(
+        mcp_shared.shutil,
+        "which",
+        lambda cmd, mode=1, path=None: None if os.path.dirname(cmd) else "./ontos.EXE",
+    )
+
+    assert mcp_shared.resolve_ontos_launcher() == (
+        os.path.abspath(sys.executable), ["-m", "ontos"]
+    )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs links")
+def test_a_python_in_the_project_is_not_the_launcher(tmp_path, monkeypatch):
+    from ontos.core import mcp_shared
+
+    mine, project = tmp_path / "mine", tmp_path / "project"
+    for folder in (mine, project):
+        folder.mkdir()
+        for name in ("python", "python3"):
+            (folder / name).symlink_to(sys.executable)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "executable", str(mine / "python"))
+    args = mcp_shared.build_ontos_stdio_entry(project)["args"]
+
+    def managed(command):
+        return mcp_shared.is_ontos_managed_serve_argv(str(command), args, project)
+
+    assert not managed(project / "python")
+    assert managed(mine / "python") and managed(mine / "python3")
+    assert managed((mine / "python").resolve())  # as written by 5.0.2

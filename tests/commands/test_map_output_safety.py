@@ -196,7 +196,13 @@ def test_a_compact_map_with_only_skipped_files_is_refreshed(tmp_path, monkeypatc
 
 @pytest.mark.parametrize(
     "line",
-    ["10:30:00 kickoff call with Ana", "2026-12-25T10:30:00 call", "Decision:keep:the old API"],
+    [
+        "10:30:00 kickoff call with Ana",
+        "2026-12-25T10:30:00 call",
+        "Decision:keep:the old API",
+        "TODO list:log:check the server",
+        "My notes about api:atom:active and more",
+    ],
 )
 def test_notes_that_look_like_a_compact_line_are_kept(tmp_path, monkeypatch, line):
     _project(tmp_path, note=GOOD)
@@ -251,3 +257,39 @@ def test_preview_and_doctor_report_a_file_the_map_would_refuse(tmp_path, monkeyp
     task = next(item for item in tasks if item["name"] == "regenerate_map")
     assert task["status"] == "failed"
     assert "Move or delete that file" in check_context_map(tmp_path).details
+
+
+@pytest.mark.parametrize("name", ["Meeting Notes", "Plan (v2)"])
+@pytest.mark.parametrize("compact", [CompactMode.BASIC, CompactMode.RICH])
+def test_a_compact_map_that_starts_with_any_file_name_is_refreshed(
+    tmp_path, monkeypatch, compact, name
+):
+    _project(tmp_path, note=GOOD)
+    summary = f"---\ntype: atom\nstatus: active\nsummary: {'long ' * 600}\n---\n"
+    (tmp_path / "docs" / f"{name}.md").write_text(summary, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    assert map_command(MapOptions(quiet=True, compact=compact)) == 0
+    written = (tmp_path / "Ontos_Context_Map.md").read_text(encoding="utf-8")
+    assert written.startswith(f"{name}:atom:active")
+    assert map_command(MapOptions(quiet=True)) == 0
+
+
+def test_ontosignore_and_the_map_are_read_as_utf8(tmp_path, monkeypatch):
+    from ontos.commands.doctor import check_context_map
+    from ontos.core.curation import load_ontosignore
+
+    _project(tmp_path, note=GOOD)
+    (tmp_path / "docs" / "\u00c1.md").write_text(GOOD.replace("note", "other"), encoding="utf-8")
+    (tmp_path / ".ontosignore").write_text("priv\u00e9/*\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert map_command(MapOptions(quiet=True)) == 0
+    read = Path.read_text  # on Windows, cp1252 unless an encoding is named
+    monkeypatch.setattr(
+        Path,
+        "read_text",
+        lambda self, encoding=None, errors=None: read(self, encoding or "cp1252", errors),
+    )
+
+    assert check_context_map(tmp_path).status == "success"
+    assert load_ontosignore(tmp_path) == ["priv\u00e9/*"]

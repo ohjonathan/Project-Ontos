@@ -29,10 +29,11 @@ _TOP_LEVEL_FIELD_RE = re.compile(
     r'(?P<double>"(?:[^"\\]|\\.)*"))'
     r"\s*:(?P<value>.*)$"
 )
-# The first lines of a YAML or TOML header.
+# The first lines of a YAML, TOML or JSON header.
 _HEADER_START_RE = re.compile(
     r"""---[ \t]*\r?\n(?:[ \t]*\#.*\n)*(["']?)[\w-]+\1[ \t]*:(?:\s|$)"""
     r"|\+\+\+[ \t]*\r?\n"
+    r"|\{[ \t]*\r?\n\s*\"[^\"\n]+\"[ \t]*:"
 )
 
 

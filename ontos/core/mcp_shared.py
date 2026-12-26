@@ -180,7 +180,8 @@ def resolve_ontos_launcher() -> Tuple[str, List[str]]:
     ontos_path = shutil.which("ontos")
     if ontos_path and not os.path.isabs(ontos_path):
         # Found through the current folder. Use the one next to this Python instead.
-        ontos_path = shutil.which("ontos", path=os.path.dirname(sys.executable))
+        # On Windows, which() skips the current folder only for a name with a folder.
+        ontos_path = shutil.which(os.path.join(os.path.dirname(sys.executable), "ontos"))
     if ontos_path:
         return str(Path(ontos_path).resolve()), []
     # Following the link of a virtual environment would lose its packages.
@@ -214,12 +215,18 @@ def is_ontos_managed_serve_argv(command: str, args: List[str], workspace_root: P
     ahead of ``serve`` behind a ``--`` separator -- is rejected, even when the
     executable is Ontos's own trusted launcher.
     """
-    expected_command, _ = resolve_ontos_launcher()
+    expected_command, prefix = resolve_ontos_launcher()
     resolved_command = resolve_executable(command)
     resolved_expected = resolve_executable(expected_command)
     if not resolved_command or not resolved_expected:
         return False
     if resolved_command != resolved_expected:
+        return False
+    # The folder of a Python decides which packages it loads, also behind a link.
+    # Earlier versions wrote the path with links followed.
+    if prefix and os.path.dirname(os.path.abspath(command)) not in (
+        os.path.dirname(expected_command), os.path.dirname(resolved_expected)
+    ):
         return False
     candidate = list(args)
     return any(
@@ -434,7 +441,8 @@ def probe_mcp_initialize(command: str, args: List[str], *, timeout: int = 15) ->
             result = subprocess.run(
                 [command, *args],
                 input=payload,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 capture_output=True,
                 timeout=timeout,
                 cwd=empty_folder,

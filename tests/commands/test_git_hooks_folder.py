@@ -169,3 +169,54 @@ def test_init_json_lists_what_went_wrong(git_repo, monkeypatch, capsys, problem)
         "broken document": "Scaffold completed with errors",
     }
     assert expected[problem] in warnings
+
+
+@pytest.mark.parametrize("problem", ["error", "map folder is missing"])
+def test_init_goes_on_when_the_map_cannot_be_written(git_repo, monkeypatch, capsys, problem):
+    from ontos.commands import map as map_module
+
+    def fail(options):
+        raise PermissionError("no")
+
+    if problem == "error":
+        monkeypatch.setattr(map_module, "map_command", fail)
+    else:
+        try:
+            (git_repo / "Ontos_Context_Map.md").symlink_to("missing/map.md")
+        except OSError as exc:
+            pytest.skip(f"no links here: {exc}")
+
+    code, _ = _run_init_command(InitOptions(path=git_repo, yes=True, no_scaffold=True))
+
+    assert code == 0
+    assert (git_repo / "AGENTS.md").exists()
+    assert (git_repo / ".git" / "hooks" / "pre-commit").exists()
+    assert "Could not generate context map" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["Caf\u00e9", "\u00c1"])
+def test_paths_from_git_are_utf8(tmp_path, monkeypatch, name):
+    from ontos.core.git import find_hooks_folder
+    from ontos.core.instruction_artifacts import find_repo_root
+    from ontos.io.git import get_git_root
+
+    main_tree, second, run = tmp_path / name / "main", tmp_path / name / "second", subprocess.run
+    main_tree.mkdir(parents=True)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for args in (
+        ["init", "-q"],
+        ["commit", "-q", "--allow-empty", "-m", "x"],
+        ["worktree", "add", "-q", str(second)],
+    ):
+        run([*git, *args], cwd=main_tree, check=True)
+
+    def windows_run(*args, **kwargs):  # text without a named encoding is cp1252 there
+        if kwargs.get("text") and not kwargs.get("encoding"):
+            kwargs["encoding"] = "cp1252"
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", windows_run)
+    hooks, custom = find_hooks_folder(second)
+    assert (hooks.resolve(), custom) == ((main_tree / ".git" / "hooks").resolve(), False)
+    monkeypatch.chdir(main_tree)
+    assert find_repo_root().resolve() == get_git_root().resolve() == main_tree.resolve()

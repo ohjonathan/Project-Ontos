@@ -405,7 +405,7 @@ def create_scaffold(
         {'id': 'feature', 'type': 'unknown', 'status': 'scaffold', ...}
     """
     if content is None:
-        content = filepath.read_text() if filepath.exists() else ""
+        content = filepath.read_text(encoding="utf-8") if filepath.exists() else ""
     
     if doc_id is None:
         doc_id = generate_id_from_path(filepath)
@@ -514,7 +514,7 @@ def load_ontosignore(repo_root: Path) -> List[str]:
         return []
     
     patterns = []
-    for line in ignore_file.read_text().split('\n'):
+    for line in ignore_file.read_text(encoding="utf-8").split('\n'):
         line = line.strip()
         if line and not line.startswith('#'):
             patterns.append(line)

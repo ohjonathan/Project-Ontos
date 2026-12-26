@@ -1083,7 +1083,8 @@ def _git_commit_provider(workspace_root: Path) -> Callable[[], Optional[str]]:
                 cwd=workspace_root,
                 check=True,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
             )
         except (OSError, subprocess.CalledProcessError):
             return None

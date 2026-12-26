@@ -2100,6 +2100,10 @@ def _cmd_hook(args) -> int:
 
 def main() -> int:
     """Main entry point for CLI."""
+    for stream in (sys.stdout, sys.stderr):
+        # A Windows pipe cannot take every character that a path or message has.
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors=stream.errors)
     argv = sys.argv[1:]
     requested_command = _first_command(argv)
     json_requested = _preparse_json(argv)

@@ -393,16 +393,15 @@ def _generate_initial_context_map(root: Path, config) -> None:
             if not context_map_path.exists():
                 context_map_path.write_text(
                     "# Ontos Context Map\n\n"
-                    "> Run `ontos map` to generate the full context map.\n"
+                    "> Run `ontos map` to generate the full context map.\n",
+                    encoding="utf-8",
                 )
-                if not quiet:
-                    print("   ✓ Created placeholder context map", file=sys.stderr)
+                print("   ✓ Created placeholder context map", file=sys.stderr)
         except Exception as fallback_error:
-            if not quiet:
-                print(
-                    f"Warning: Could not create placeholder: {fallback_error}",
-                    file=sys.stderr,
-                )
+            print(
+                f"Warning: Could not create placeholder: {fallback_error}",
+                file=sys.stderr,
+            )
 
 
 def _generate_agents_file(root: Path) -> None:
@@ -484,7 +483,7 @@ def _back_up(path: Path, options: InitOptions) -> None:
 def _is_ontos_hook(path: Path) -> bool:
     """Check if hook file is an Ontos shim (uses explicit marker)."""
     try:
-        content = path.read_text()
+        content = path.read_text(encoding="utf-8")
         return ONTOS_HOOK_MARKER in content
     except Exception:
         return False

@@ -10,7 +10,6 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import subprocess
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -57,18 +56,6 @@ def find_repo_root() -> Optional[Path]:
     for parent in [current] + list(current.parents):
         if (parent / ".ontos.toml").exists():
             return parent
-
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if result.returncode == 0:
-            return Path(result.stdout.strip())
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        pass
 
     for parent in [current] + list(current.parents):
         if (parent / ".git").exists():
@@ -283,8 +270,8 @@ def _classify(text: str) -> InstructionFileState:
         if text[start:end].replace("\r\n", "\n") == INSTRUCTION_BLOCK:
             return InstructionFileState.CURRENT
         open_code = find_code_blocks(text)[1]
-        if open_code is not None and open_code < start:
-            return InstructionFileState.DAMAGED  # it may be an example
+        if open_code is not None and open_code < end:
+            return InstructionFileState.DAMAGED  # a marker may be an example
         return InstructionFileState.OUTDATED
     if old_instruction_files.is_generated_file(text):
         return InstructionFileState.GENERATED

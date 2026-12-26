@@ -534,11 +534,12 @@ def lost_file_name_id(
     for old_id, doc in zip(documents, after):
         if doc.id == old_id or doc.filepath in written:
             continue
-        mention = re.compile(rf"(?<![\w-]){re.escape(old_id)}(?![\w-])")
+        # Only ASCII letters continue an ID: Korean text puts particles right after it.
+        mention = re.compile(rf"(?<![\w-]){re.escape(old_id)}(?![\w-])", re.ASCII)
         for user in documents.values():
             if old_id in [
                 *user.depends_on, *user.impacts, *user.describes
-            ] or mention.search(user.content):
+            ] or (old_id in user.content and mention.search(user.content)):
                 return doc.filepath, old_id, (
                     f"{doc.filepath} has no id in its header. Its ID would change "
                     f"from '{old_id}' to '{doc.id}', but {user.filepath} refers to "

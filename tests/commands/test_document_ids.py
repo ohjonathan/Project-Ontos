@@ -301,7 +301,13 @@ def test_stub_output_that_exists_is_a_usage_error(tmp_path, monkeypatch, output)
 
 @pytest.mark.parametrize(
     "text, code",
-    [("See the table api_index_table.\n", 0), ("See [[api_index]].\n", 2), ("See api_index.\n", 2)],
+    [
+        ("See the table api_index_table.\n", 0),
+        ("See [[api_index]].\n", 2),
+        ("See api_index.\n", 2),
+        ("\ub0b4\uc6a9\uc740 api_index\ub97c \ucc38\uace0.\n", 2),  # Korean
+        ("\u8bf7\u770bapi_index\u3002\n", 2),  # Chinese
+    ],
 )
 def test_only_the_whole_id_counts_as_a_reference(tmp_path, text, code):
     _init_repo(tmp_path)
@@ -314,3 +320,20 @@ def test_only_the_whole_id_counts_as_a_reference(tmp_path, text, code):
     result = _run_ontos(tmp_path, "rename", "index", "overview", "--apply")
 
     assert result.returncode == code, result.stderr
+
+
+def test_rename_leaves_links_to_files(tmp_path):
+    _init_repo(tmp_path)
+    docs = tmp_path / "docs"
+    _write_doc(docs / "design.md", "design")
+    home = docs / "home.md"
+    files = "[a](design.md) [b](../docs/design.md#x) [c](./design.md) [d](../pages/design)\n"
+    home.write_text(f"{files}[e](design#x) [f](<design>) [[design]]\n", encoding="utf-8")
+    _init_git_repo(tmp_path)
+
+    preview = _run_ontos(tmp_path, "rename", "design", "plan")
+    result = _run_ontos(tmp_path, "rename", "design", "plan", "--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "design.md ->" not in preview.stdout
+    assert home.read_text(encoding="utf-8") == f"{files}[e](plan#x) [f](<plan>) [[plan]]\n"

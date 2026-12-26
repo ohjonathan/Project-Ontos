@@ -128,7 +128,8 @@ def check_git_hooks(repo_root: Optional[Path] = None) -> CheckResult:
         result = subprocess.run(
             ["git", "--version"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5
         )
         if result.returncode != 0:
@@ -158,7 +159,8 @@ def check_git_hooks(repo_root: Optional[Path] = None) -> CheckResult:
         ["git", "rev-parse", "--is-inside-work-tree"],
         cwd=root,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=5,
     )
     if inside.returncode != 0 or inside.stdout.strip() != "true":
@@ -234,7 +236,7 @@ def _is_ontos_hook_lenient(hook_path: Path) -> bool:
         True if the hook appears to be Ontos-managed.
     """
     try:
-        content = hook_path.read_text()
+        content = hook_path.read_text(encoding="utf-8")
         return (
             "# ontos-managed-hook" in content or
             "ontos hook" in content.lower() or
@@ -343,7 +345,7 @@ def check_context_map(repo_root: Optional[Path] = None) -> CheckResult:
         from ontos.commands.map import map_path_problem
 
         refused = map_path_problem(context_map, root)
-        content = context_map.read_text()
+        content = context_map.read_text(encoding="utf-8")
         if not content.startswith("---"):
             return CheckResult(
                 name="context_map",
@@ -504,7 +506,7 @@ def check_validation(scope: Optional[str] = None, repo_root: Optional[Path] = No
 
         for md_file in md_files[:50]:  # Check first 50 to avoid slowness
             try:
-                content = md_file.read_text()
+                content = md_file.read_text(encoding="utf-8")
                 if content.strip() and not content.startswith("---"):
                     issues += 1
             except Exception:
@@ -623,7 +625,8 @@ def check_cli_availability(repo_root: Optional[Path] = None) -> CheckResult:
             result = subprocess.run(
                 [ontos_path, "--version"],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=5,
             )
         except FileNotFoundError:
@@ -755,7 +758,7 @@ def check_agents_staleness(repo_root: Optional[Path] = None) -> CheckResult:
         InstructionFileState.DAMAGED: (
             "warning",
             "AGENTS.md is unreadable, its Ontos block markers are incomplete or "
-            "repeated, or a code block above them is never closed",
+            "repeated, or a code block above or between them is never closed",
             "Run 'ontos agents' to see what to repair",
         ),
     }[inspect_instruction_file(root / "AGENTS.md")]

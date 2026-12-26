@@ -538,3 +538,14 @@ def test_an_open_code_fence_above_the_block(tmp_path):
     # Passes today and must keep passing: half a block is still reported.
     _write(path, f"{start}\nhalf\n\n{INSTRUCTION_BLOCK}\n")
     assert inspect_instruction_file(path) is InstructionFileState.DAMAGED
+
+
+def test_an_end_marker_in_an_open_code_block_does_not_end_the_block(tmp_path):
+    start = INSTRUCTION_BLOCK.splitlines()[0]
+    text = f"{start}\nold\n\n## Our own rules\n\n```\n{BLOCK_END}\n"
+    path = _write(tmp_path / "AGENTS.md", text)
+
+    code, message = _update(path)
+
+    assert code == 2 and "line 6 is never closed" in message
+    assert _read(path) == text

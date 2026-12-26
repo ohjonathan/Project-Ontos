@@ -447,12 +447,12 @@ ontos retrofit --obsidian --apply
 `scaffold` adds only the fields a header is missing; existing fields, comments
 and text stay as they are. A new ID is never one that another document has. It
 follows `[scanning].skip_patterns`, and leaves out README and template files
-unless you name them. With
-`--output`, `stub` refuses to replace a file, or to use an ID that
-another document has.
+unless you name them. With `--output`, `stub` refuses to replace a file, or to
+use an ID that another document has.
 
-Scaffold and retrofit are dry-run-first. Retrofit performs surgical updates to
-computed `tags` and `aliases` fields while preserving other frontmatter.
+Scaffold and retrofit are dry-run-first. Retrofit sets `tags` from `concepts` and
+adds to `aliases`; other fields stay as they are. It removes tags that `concepts`
+does not have, also those you wrote. Put them in `concepts` first.
 
 ### Rename a document ID
 
@@ -462,6 +462,9 @@ ontos rename old_id new_id --apply
 ```
 
 The plan covers the defining frontmatter plus frontmatter and body references.
+Files keep their names, and so do links to them, such as `[guide](old_id.md)`.
+Everywhere else in the text the old ID is replaced, also where it is an ordinary
+word such as `design`, so read the preview before you use `--apply`.
 Apply uses the workspace lock, safe transaction writes, and a durable recovery
 journal under `.ontos/transactions/`. It refuses unsafe or ambiguous state
 rather than applying a partial rename. If a rename is interrupted, the next one

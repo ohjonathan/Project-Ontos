@@ -140,7 +140,7 @@ def _evaluate_pre_push_hook(args: List[str]) -> HookEvaluation:
             )
 
         try:
-            content = context_map.read_text()
+            content = context_map.read_text(encoding="utf-8")
         except Exception as exc:
             message = f"Could not read context map: {exc}"
             return HookEvaluation(

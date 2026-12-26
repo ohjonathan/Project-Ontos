@@ -834,6 +834,8 @@ def _build_file_plan(*, path: Path, old_id: str, new_id: str) -> Optional[FilePl
             if match.rewritable
             else match.raw_match
         )
+        if match.rewritable and replacement == match.raw_match:
+            continue
         body_edits.append(
             BodyEdit(
                 line=body_base_line + match.line,
@@ -1278,46 +1280,9 @@ def _replacement_for_match(match, *, old_id: str, new_id: str) -> str:
 
 
 def _rewrite_markdown_target(raw_target: str, *, old_id: str, new_id: str) -> str:
-    target = raw_target
-    has_angle = target.startswith("<") and target.endswith(">")
-    if has_angle:
-        target = target[1:-1]
-
-    if "#" in target:
-        base, fragment = target.split("#", 1)
-        fragment_part = "#" + fragment
-    else:
-        base = target
-        fragment_part = ""
-
-    if "/" in base:
-        separator = "/"
-    elif "\\" in base:
-        separator = "\\"
-    else:
-        separator = ""
-
-    prefix = ""
-    leaf = base
-    if separator:
-        parts = base.split(separator)
-        prefix = separator.join(parts[:-1]) + separator if len(parts) > 1 else ""
-        leaf = parts[-1]
-
-    extension = ""
-    if leaf.lower().endswith(".md"):
-        extension = leaf[-3:]
-        stem = leaf[:-3]
-    else:
-        stem = leaf
-
-    if stem == old_id:
-        leaf = f"{new_id}{extension}"
-
-    rewritten = f"{prefix}{leaf}{fragment_part}"
-    if has_angle:
-        return f"<{rewritten}>"
-    return rewritten
+    """Rename a link to the ID. A path leads to a file, and that keeps its name."""
+    link = re.fullmatch(rf"(<?){re.escape(old_id)}((?:#.*)?>?)", raw_target)
+    return f"{link[1]}{new_id}{link[2]}" if link else raw_target
 
 
 def _emit_noop(options: RenameOptions, plan: RenamePlan) -> None:

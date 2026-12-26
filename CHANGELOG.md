@@ -8,7 +8,7 @@ All notable changes to this project will be documented in this file.
 
 Ontos no longer replaces text that you wrote in `AGENTS.md`, `CLAUDE.md` or a
 document header, and works on a repository with repeated file names or a broken
-header. Two rare cases remain; see "Known limits" below.
+header. A few cases remain; see "Known limits" below.
 
 ### Changed
 
@@ -69,7 +69,8 @@ header. Two rare cases remain; see "Known limits" below.
   that another document uses, `ontos rename` and `ontos scaffold` stop and say
   what to do.
 - **`ontos rename`** refuses a new ID that another file already has through its
-  name, and exits 2.
+  name, and exits 2. It no longer changes links to files, such as
+  `[guide](getting-started.md)`: the file keeps its name, so the link broke.
 - **Root files as dependencies (#176)** — `depends_on: [pyproject.toml]` and
   other bare names of files in the project root now resolve like their `./`
   spelling instead of being reported as broken links. If a bare name matches two
@@ -125,6 +126,12 @@ header. Two rare cases remain; see "Known limits" below.
   version installed stay as they are until you run `ontos init --force`, which
   also resets `.ontos.toml` and saves the old one as `.bak`.
 - **`ontos doctor`** reports a rename that was interrupted.
+- **Windows** — folder names with letters such as `é` no longer make `ontos
+  init`, `agents` or `log` write to a wrong folder or stop. `.ontosignore` and
+  the map are always read as UTF-8. Output to a pipe or file is UTF-8 on every
+  system; it used to stop some commands with exit 5.
+- **`ontos doctor` and `ontos mcp`** no longer take an `ontos.exe`, or a Python
+  that comes with the project, for the installed Ontos.
 - **`ontos promote --check`** failed if a document had no `id`.
 - **`ontos init --json`** lists what went wrong with `AGENTS.md`, hooks,
   documents and the map under `warnings`.
@@ -133,8 +140,8 @@ header. Two rare cases remain; see "Known limits" below.
 - **`ontos scaffold` keeps existing headers** — a document with a header but no
   `id` got a second header above the first, which turned its title and tags into
   body text. Only the missing fields are added now. A header that Ontos cannot
-  read, such as one that ends in `...` or a TOML header, is reported and left as
-  it is. One unreadable file no longer stops the others.
+  read, such as one that ends in `...` or a TOML or JSON header, is reported and
+  left as it is. One unreadable file no longer stops the others.
 - **Scaffolded IDs are always valid** — a file such as `_draft.md` got the ID
   `_draft`, which Ontos then rejected.
 - **MCP `scaffold_document`** keeps a header that is already in the content,
@@ -158,6 +165,10 @@ header. Two rare cases remain; see "Known limits" below.
 - If your editor saves a document in the same instant that Ontos replaces it,
   that save can be lost. Commit first, and do not edit a document while a
   command is changing it.
+- `ontos retrofit --obsidian --apply` sets `tags` from `concepts`, and removes
+  tags that `concepts` does not have. The dry run lists them.
+- `ontos rename` also replaces the old ID where it is an ordinary word in the
+  text. The dry run lists every place.
 
 ## [5.0.2] - 2026-07-14
 
