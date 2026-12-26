@@ -3,6 +3,7 @@ id: log_20261225_v5-0-3-file-safety-release
 type: log
 status: active
 event_type: fix
+concepts: [hardening, command-safety, agents, release]
 source: cli
 branch: claude/v5.0.3-4-review-fixes
 created: '2026-12-25'

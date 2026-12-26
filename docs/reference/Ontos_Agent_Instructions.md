@@ -17,13 +17,13 @@ human reference is the [Ontos Manual](Ontos_Manual.md).
 Use the runtime selected by the repository instructions. In the absence of a
 project-specific rule:
 
-1. Prefer an executable repository runtime such as
-   `./.venv/bin/python -m ontos`.
-2. Otherwise use `python3 -m ontos` when the module is installed.
-3. Otherwise use the `ontos` executable on `PATH`.
-4. If a candidate fails or reports an incompatible version, try each remaining
-   candidate once. Do not let a stale global executable shadow a working
-   repository installation.
+1. Use the `ontos` command on `PATH`.
+2. If it is missing or reports an incompatible version, try the repository's own
+   environment, such as `./.venv/bin/python -m ontos`, and then
+   `python3 -m ontos`, once each.
+
+In a repository you do not trust, stop after step 1: `python -m ontos` runs an
+`ontos.py` or `ontos/` that it finds in the current folder.
 
 The examples below use `ontos`. Substitute the selected runtime verbatim.
 
@@ -161,9 +161,10 @@ ontos init --no-scaffold
 ontos init --skip-hooks
 ```
 
-`--scaffold` adds missing Ontos fields to files under docs scope. Use
-`--force` only when overwriting an existing configuration or Ontos-managed
-hooks is intentional; non-Ontos hooks are otherwise preserved.
+`--scaffold` adds missing Ontos fields to files under docs scope. `--force`
+resets the configuration and replaces the `pre-commit` and `pre-push` hooks,
+including ones Ontos did not write. The previous files are saved as `.bak`.
+Without it, other hooks are kept.
 
 ## Map, inspect, and validate
 

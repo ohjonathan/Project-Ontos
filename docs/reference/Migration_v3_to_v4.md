@@ -89,7 +89,7 @@ pip install 'ontos[mcp]'    # Adds mcp>=1.27.0 and pydantic>=2.0
 
 All write tools use advisory flock locking (`workspace_lock()`) for cross-process safety and perform rollback-then-rebuild recovery on commit failure.
 
-All tools are read-only except `export_graph` with `export_to_file` (writes within workspace root) and the write tools above. In read-only mode, use the CLI fallback `ontos log -e "slug"` for session archives.
+All tools are read-only except `export_graph` with `export_to_file` (writes within workspace root) and the write tools above. In read-only mode, use the CLI fallback `ontos log --title "session-title"` for session archives.
 
 ### v4.4-v4.7 Activation and Diagnostics
 

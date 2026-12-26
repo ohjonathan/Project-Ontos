@@ -109,7 +109,7 @@ The following files are no longer needed and can be removed:
 
 Everything else works the same, with one exception:
 
-- ⚠️ `ontos_config.py` - No longer read since v5.0.3. Move `LOGS_DIR` to `logs_dir` under `[paths]` in `.ontos.toml`
+- ⚠️ `ontos_config.py` - No longer read since v5.0.3. Move `LOGS_DIR` to `logs_dir` under `[paths]` in `.ontos.toml`. Instead of `AUTO_CONSOLIDATE = False`, set the environment variable `AUTO_CONSOLIDATE=0`
 - ✅ Session logs and archives
 - ✅ Context map format
 - ✅ Frontmatter schema
