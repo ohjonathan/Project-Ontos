@@ -340,13 +340,16 @@ def check_context_map(repo_root: Optional[Path] = None) -> CheckResult:
         )
 
     try:
+        from ontos.commands.map import map_path_problem
+
+        refused = map_path_problem(context_map, root)
         content = context_map.read_text()
         if not content.startswith("---"):
             return CheckResult(
                 name="context_map",
                 status="warning",
                 message="Context map missing frontmatter",
-                details="Run 'ontos map' to regenerate"
+                details=refused or "Run 'ontos map' to regenerate"
             )
 
         # (#136) Verify generator provenance against the installed CLI so a
@@ -362,7 +365,8 @@ def check_context_map(repo_root: Optional[Path] = None) -> CheckResult:
                 name="context_map",
                 status="warning",
                 message="Context map predates generator metadata",
-                details="Run 'ontos map' to regenerate with provenance info",
+                details=refused
+                or "Run 'ontos map' to regenerate with provenance info",
             )
         if str(generator_version) != ontos.__version__:
             return CheckResult(
@@ -750,8 +754,9 @@ def check_agents_staleness(repo_root: Optional[Path] = None) -> CheckResult:
         ),
         InstructionFileState.DAMAGED: (
             "warning",
-            "AGENTS.md is unreadable, or its Ontos block markers are incomplete or repeated",
-            "Repair or delete the markers, then run 'ontos agents'",
+            "AGENTS.md is unreadable, its Ontos block markers are incomplete or "
+            "repeated, or a code block above them is never closed",
+            "Run 'ontos agents' to see what to repair",
         ),
     }[inspect_instruction_file(root / "AGENTS.md")]
     return CheckResult(
@@ -998,7 +1003,7 @@ def _run_doctor_command(options: DoctorOptions) -> Tuple[int, DoctorResult]:
                 status="warning",
                 message=(
                     f"A rename was interrupted ({JOURNAL_RELATIVE_PATH.as_posix()}). "
-                    "The next 'ontos rename ... --apply' undoes it first"
+                    "The next 'ontos rename ... --apply' undoes or finishes it first"
                 ),
             )
         )

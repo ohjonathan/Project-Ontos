@@ -276,7 +276,8 @@ Precedence for a supported command option is:
 
 In `skip_patterns`, `drafts/*` leaves out everything in any `drafts` folder,
 `docs/drafts/*` only that one, and `draft*` files whose name starts with `draft`.
-Only folders inside the project count. `**` means "any depth" at the start or
+Only folders inside the project count, and a link to a file that a pattern
+leaves out is left out too. `**` means "any depth" at the start or
 end of a pattern; in the middle it stands for one folder.
 
 Unknown top-level sections, unknown keys, wrong value types, unsafe paths, and
@@ -435,7 +436,7 @@ workflow-mode preset.
 ```bash
 ontos scaffold                         # dry-run
 ontos scaffold docs/product --apply
-ontos stub --goal "Define checkout" --type product
+ontos stub --goal "Define checkout" --type product --id checkout
 ontos stub --goal "Define API" --type atom --output docs/atom/api.md
 ontos promote --check
 ontos promote docs/product/checkout.md
@@ -446,7 +447,8 @@ ontos retrofit --obsidian --apply
 `scaffold` adds only the fields a header is missing; existing fields, comments
 and text stay as they are. A new ID is never one that another document has. It
 follows `[scanning].skip_patterns`, and leaves out README and template files
-unless you name them. `stub` refuses to replace a file, or to use an ID that
+unless you name them. With
+`--output`, `stub` refuses to replace a file, or to use an ID that
 another document has.
 
 Scaffold and retrofit are dry-run-first. Retrofit performs surgical updates to
@@ -748,7 +750,9 @@ usage_log_path = "~/.config/ontos/usage.jsonl"
 
 Usage logging is disabled by default and records tool names and timestamps, not
 document content. `usage_log_path` must be `~/.config/ontos/usage.jsonl` or a
-`.jsonl` file inside the project; otherwise nothing is logged. Read-only mode does not write usage logs.
+`.jsonl` file inside the project; otherwise nothing is logged. List a log inside
+the project in `.gitignore`: every call adds a line, and `rename_document`
+refuses to run while the working tree has changes. Read-only mode does not write usage logs.
 
 ### MCP limitations
 
@@ -761,10 +765,11 @@ document content. `usage_log_path` must be `~/.config/ontos/usage.jsonl` or a
 
 `ontos init` can install executable shims in the repository's `.git/hooks`
 folder. If Git takes its hooks from another folder, through `core.hooksPath` or
-because `.git/hooks` is a link, it installs none and exits 3: call `ontos hook pre-commit` and `ontos hook pre-push` from your own
-hooks instead. Each shim tries `ontos hook <type>` on `PATH`, then the hook's
-Python interpreter with `-m ontos`, and finally warns and permits the Git
-operation if no runtime is available.
+because `.git/hooks` is a link, it installs none and exits 3: call
+`ontos hook pre-commit` and `ontos hook pre-push` from your own hooks instead.
+Each shim tries `ontos hook <type>` on `PATH`, then the `ontos` package of the
+Python that runs the hook, and finally warns and permits the Git operation if no
+runtime is available.
 
 Configure them with:
 

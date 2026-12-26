@@ -93,10 +93,7 @@ def write_stub_to_context(
         ctx.create_text_file_exclusively(filepath, content)
         return True
     except FileExistsError as exc:
-        raise OntosUserError(
-            f"File already exists: {filepath}. Choose another --output.",
-            code="E_FILE_EXISTS",
-        ) from exc
+        raise _already_exists(filepath) from exc
     except Exception as e:
         output.error(f"Failed to write stub: {e}")
         return False
@@ -158,6 +155,8 @@ def _run_stub_command(options: StubOptions) -> Tuple[int, str]:
         dest = params['output']
         if not dest.is_absolute():
             dest = root / dest
+        if dest.exists():
+            raise _already_exists(dest)
         _check_id_is_new(root, params['id'])
 
         ctx = SessionContext.from_repo(root)
@@ -191,6 +190,13 @@ def stub_command(options: StubOptions) -> int:
     """Run stub command and return exit code only."""
     exit_code, _ = _run_stub_command(options)
     return exit_code
+
+
+def _already_exists(path: Path) -> OntosUserError:
+    return OntosUserError(
+        f"File already exists: {path}. Choose another --output.",
+        code="E_FILE_EXISTS",
+    )
 
 
 def _check_id_is_new(root: Path, doc_id: str) -> None:

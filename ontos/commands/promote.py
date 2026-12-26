@@ -206,7 +206,6 @@ def _run_promote_command(options: PromoteOptions) -> Tuple[int, str]:
         if fatal:
             return 5, "Document load failed"
 
-    names = {doc.filepath: doc_id for doc_id, doc in load_result.documents.items()}
     promotable = []
     for doc_id, doc in load_result.documents.items():
         info = get_curation_info(doc.frontmatter)
@@ -233,7 +232,7 @@ def _run_promote_command(options: PromoteOptions) -> Tuple[int, str]:
                     rel = f # Fallback to absolute if not under root
                 marker = level_marker(info.level)
                 ready = "✓ ready" if info.promotable else "○ needs work"
-                print(f"  {marker} {names[f]:<30} {ready}")
+                print(f"  {marker} {fm.get('id') or rel.as_posix():<30} {ready}")
                 if not info.promotable:
                     for blocker in info.promotion_blockers[:2]:
                         print(f"      → {blocker}")
@@ -291,7 +290,7 @@ def _run_promote_command(options: PromoteOptions) -> Tuple[int, str]:
         info = get_curation_info(fm)
         if info.level >= CurationLevel.FULL:
             continue
-        doc_id = fm.get('id', names[f])
+        doc_id = fm.get('id') or f.name
         doc_type = fm.get('type', 'unknown')
         
         print(f"\n{'='*60}")

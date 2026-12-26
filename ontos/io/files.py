@@ -8,6 +8,7 @@ Phase 2 Decomposition - Created from Phase2-Implementation-Spec.md Section 4.7
 """
 
 import os
+import re
 import warnings
 from collections import Counter
 from fnmatch import fnmatch
@@ -518,10 +519,11 @@ def _separate_filename_ids(docs: List[DocumentData]) -> List[DocumentData]:
 
 def lost_file_name_id(
     documents: Dict[str, DocumentData], written: Dict[Path, str]
-) -> Optional[str]:
-    """Say which document would lose an ID in use if headers got the ``written`` IDs.
+) -> Optional[Tuple[Path, str, str]]:
+    """Find a document that would lose an ID in use if headers got the ``written`` IDs.
 
     A file without an ``id`` is ``api_index`` only while another one is ``index``.
+    Returns the file, its ID and the reason.
     """
     after = _separate_filename_ids([
         replace(doc, id=written[doc.filepath], frontmatter={"id": written[doc.filepath]})
@@ -532,12 +534,12 @@ def lost_file_name_id(
     for old_id, doc in zip(documents, after):
         if doc.id == old_id or doc.filepath in written:
             continue
+        mention = re.compile(rf"(?<![\w-]){re.escape(old_id)}(?![\w-])")
         for user in documents.values():
-            if (
-                old_id in [*user.depends_on, *user.impacts, *user.describes]
-                or old_id in user.content
-            ):
-                return (
+            if old_id in [
+                *user.depends_on, *user.impacts, *user.describes
+            ] or mention.search(user.content):
+                return doc.filepath, old_id, (
                     f"{doc.filepath} has no id in its header. Its ID would change "
                     f"from '{old_id}' to '{doc.id}', but {user.filepath} refers to "
                     f"'{old_id}'."

@@ -81,7 +81,7 @@ def test_promote_check_names_files_without_an_id(tmp_path, monkeypatch, capsys):
     assert promote_command(PromoteOptions(check=True)) == 1
 
     shown = capsys.readouterr().out
-    assert "api_index" in shown and "guides_index" in shown
+    assert "docs/api/index.md" in shown and "docs/guides/index.md" in shown
 
 
 @pytest.mark.parametrize(
@@ -219,3 +219,112 @@ def test_scaffold_says_why_it_stopped(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["ontos", "scaffold"])
     assert main() == 2
     assert "No Ontos project" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("other", ["", '+++\ntitle = "x"\n+++\n', "---\ntitle: x\n...\n"])
+def test_a_file_that_scaffold_leaves_alone_does_not_stop_the_others(tmp_path, other):
+    _init_scaffold_workspace(tmp_path)
+    docs = tmp_path / "docs"
+    (docs / "api").mkdir()
+    (docs / "index.md").write_text("# Home\n", encoding="utf-8")
+    (docs / "api/index.md").write_text(other, encoding="utf-8")
+    (docs / "other.md").write_text("# Other\n", encoding="utf-8")
+    (docs / "uses.md").write_text(
+        "---\nid: uses\ntype: atom\ndepends_on: [api_index]\n---\n", encoding="utf-8"
+    )
+
+    exit_code, options = _scaffold(tmp_path)
+
+    assert exit_code == 2
+    assert [path.name for path in options.changed] == ["other.md"]
+    assert (docs / "index.md").read_text(encoding="utf-8") == "# Home\n"
+    assert any("add `id: api_index`" in reason for reason in options.runtime_failures)
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        '+++\n# front matter\ntitle = "Post"\n+++\n',
+        "+++\n[cascade]\n  draft = true\n+++\n",
+        "+++\n+++\n",
+        '+++\r\n\r\n"title" = "Post"\r\n+++\r\n',
+    ],
+)
+def test_every_toml_header_is_refused(document):
+    from ontos.core.frontmatter_edit import add_header_fields
+
+    with pytest.raises(ValueError, match="header"):
+        add_header_fields(document, {"id": "guide"})
+
+
+@pytest.mark.parametrize("text", ["---\n# Title\n\nStatus: draft\n", "+++ b/file\n"])
+def test_an_ordinary_first_line_is_not_a_header(text):
+    from ontos.core.frontmatter_edit import add_header_fields
+
+    assert add_header_fields(text, {"id": "guide"}).endswith(text)
+
+
+@pytest.mark.parametrize("text, code", [
+    ("Call `token_setup()` first.\n", 0),
+    ("See en_setup_old.\n", 0),
+    ("See en_setup.\n", 2),
+    ("[[en_setup]]\n", 2),
+])
+def test_part_of_a_longer_word_is_not_a_reference(tmp_path, text, code):
+    _init_scaffold_workspace(tmp_path)
+    docs = tmp_path / "docs"
+    for folder in ("en", "de"):
+        (docs / folder).mkdir()
+        (docs / folder / "setup.md").write_text("# Setup\n", encoding="utf-8")
+    (docs / "auth.md").write_text(text, encoding="utf-8")
+
+    assert _scaffold(tmp_path, docs / "de")[0] == code
+
+
+def test_promote_check_shows_the_path_of_a_file_without_an_id(tmp_path, monkeypatch, capsys):
+    from ontos.commands.promote import PromoteOptions, promote_command
+
+    (tmp_path / ".ontos.toml").write_text("[ontos]\nversion = '3.0'\n", encoding="utf-8")
+    for folder in ("", "api"):
+        path = tmp_path / "docs" / folder / "index.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("---\ntype: atom\n---\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    promote_command(PromoteOptions(check=True, files=[tmp_path / "docs" / "index.md"]))
+
+    assert "] docs/index.md " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("output", ["docs", "docs/link.md"])
+def test_stub_output_that_exists_is_a_usage_error(tmp_path, monkeypatch, output):
+    from ontos.commands.stub import StubOptions, stub_command
+    from ontos.core.errors import OntosUserError
+
+    (tmp_path / ".ontos.toml").write_text("[ontos]\nversion = '3.0'\n", encoding="utf-8")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/a.md").write_text("# A\n", encoding="utf-8")
+    (tmp_path / "docs/link.md").symlink_to("a.md")
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(OntosUserError) as caught:
+        stub_command(StubOptions(goal="g", doc_type="atom", id="dd", output=Path(output)))
+
+    assert caught.value.code == "E_FILE_EXISTS"
+
+
+@pytest.mark.parametrize(
+    "text, code",
+    [("See the table api_index_table.\n", 0), ("See [[api_index]].\n", 2), ("See api_index.\n", 2)],
+)
+def test_only_the_whole_id_counts_as_a_reference(tmp_path, text, code):
+    _init_repo(tmp_path)
+    docs = tmp_path / "docs"
+    _write_doc(docs / "target.md", "index")
+    _write_doc(docs / "api" / "index.md", None)
+    (docs / "db.md").write_text(text, encoding="utf-8")
+    _init_git_repo(tmp_path)
+
+    result = _run_ontos(tmp_path, "rename", "index", "overview", "--apply")
+
+    assert result.returncode == code, result.stderr

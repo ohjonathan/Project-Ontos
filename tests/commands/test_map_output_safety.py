@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ontos.commands.map import MapOptions, map_command
+from ontos.commands.map import CompactMode, MapOptions, map_command
 from tests.commands.test_map_resilience import BROKEN, _project
 
 GOOD = "---\nid: note\ntype: atom\nstatus: active\n---\n"
@@ -172,3 +172,81 @@ def test_maintain_does_not_list_good_files_as_failures(tmp_path, monkeypatch, ca
     assert "docs/broken.md" in failed
     assert pending == "Would add Ontos fields to the header of 1 file(s):"
     assert task["changes"] == ["docs/good.md"]
+
+
+def test_a_summary_may_mention_the_block_marker(tmp_path, monkeypatch):
+    log = 'type: log\nstatus: active\nsummary: "Notes go below <!-- ontos:end -->"'
+    _project(tmp_path, note=GOOD, log_1=f"---\nid: log_1\n{log}\n---\n")
+    monkeypatch.chdir(tmp_path)
+
+    assert map_command(MapOptions(quiet=True)) == 0
+    assert "<!-- ontos:end -->" in (tmp_path / "Ontos_Context_Map.md").read_text(encoding="utf-8")
+    assert map_command(MapOptions(quiet=True)) == 0
+
+
+def test_a_compact_map_with_only_skipped_files_is_refreshed(tmp_path, monkeypatch):
+    _project(tmp_path, note=BROKEN)
+    monkeypatch.chdir(tmp_path)
+    assert map_command(MapOptions(quiet=True, compact=CompactMode.BASIC)) == 1
+    (tmp_path / "docs" / "note.md").write_text(GOOD, encoding="utf-8")
+
+    assert map_command(MapOptions(quiet=True)) == 0
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["10:30:00 kickoff call with Ana", "2026-12-25T10:30:00 call", "Decision:keep:the old API"],
+)
+def test_notes_that_look_like_a_compact_line_are_kept(tmp_path, monkeypatch, line):
+    _project(tmp_path, note=GOOD)
+    notes = tmp_path / "Ontos_Context_Map.md"
+    notes.write_text(f"{line}\nMy notes.\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    assert map_command(MapOptions(quiet=True)) == 2
+    assert notes.read_text(encoding="utf-8") == f"{line}\nMy notes.\n"
+
+
+def test_a_compact_map_of_any_type_is_refreshed(tmp_path, monkeypatch):
+    # guard: passes now, and must still pass after the fix
+    from ontos.core.types import DocumentType
+
+    _project(tmp_path, note=GOOD)
+    monkeypatch.chdir(tmp_path)
+    for item in DocumentType:
+        (tmp_path / "Ontos_Context_Map.md").write_text(f"note:{item.value}:active\n")
+        assert map_command(MapOptions(quiet=True)) == 0, item
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_maintain_lists_a_map_that_apply_would_refresh(tmp_path, monkeypatch, capsys, missing):
+    from ontos.commands.maintain import MaintainOptions, maintain_command
+
+    _project(tmp_path, note=GOOD)
+    if not missing:
+        (tmp_path / "Ontos_Context_Map.md").write_text(
+            "---\nid: ontos_context_map\ngenerator_version: 5.0.2\n---\n"
+        )
+    monkeypatch.chdir(tmp_path)
+
+    maintain_command(MaintainOptions(json_output=True))
+
+    tasks = json.loads(capsys.readouterr().out)["data"]["tasks"]
+    task = next(item for item in tasks if item["name"] == "regenerate_map")
+    assert task["changes"] == ["Ontos_Context_Map.md"]
+
+
+def test_preview_and_doctor_report_a_file_the_map_would_refuse(tmp_path, monkeypatch, capsys):
+    from ontos.commands.doctor import check_context_map
+    from ontos.commands.maintain import MaintainOptions, maintain_command
+
+    _project(tmp_path, note=GOOD)
+    (tmp_path / "Ontos_Context_Map.md").write_text("my notes\n")
+    monkeypatch.chdir(tmp_path)
+
+    maintain_command(MaintainOptions(json_output=True))
+
+    tasks = json.loads(capsys.readouterr().out)["data"]["tasks"]
+    task = next(item for item in tasks if item["name"] == "regenerate_map")
+    assert task["status"] == "failed"
+    assert "Move or delete that file" in check_context_map(tmp_path).details

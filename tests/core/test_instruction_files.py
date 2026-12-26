@@ -520,3 +520,21 @@ def test_conversion_keeps_code_blocks_whole(tmp_path):
     path = _write(tmp_path / "AGENTS.md", f"{GENERATED_AGENTS}\n{example}\n")
     _update(path)
     assert example in _read(path)
+
+
+def test_an_open_code_fence_above_the_block(tmp_path):
+    nested = "# Mine\n\n```markdown\n# Title\n\n```bash\nnpm test\n```\n\nMore text.\n```\n\n"
+    path = _write(tmp_path / "AGENTS.md", f"{nested}{INSTRUCTION_BLOCK}\n")
+    assert inspect_instruction_file(path) is InstructionFileState.CURRENT
+    assert _update(path) == (0, f"Unchanged {path}")
+
+    start = INSTRUCTION_BLOCK.splitlines()[0]
+    text = f"{nested}{start}\nold\n{BLOCK_END}\n"
+    _write(path, text)
+    code, message = _update(path)
+    assert code == 2 and "line 11 is never closed" in message
+    assert _read(path) == text
+
+    # Passes today and must keep passing: half a block is still reported.
+    _write(path, f"{start}\nhalf\n\n{INSTRUCTION_BLOCK}\n")
+    assert inspect_instruction_file(path) is InstructionFileState.DAMAGED

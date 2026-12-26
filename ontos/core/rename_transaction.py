@@ -181,7 +181,13 @@ def recover_rename_transaction(root: Path) -> List[Path]:
     if not journal.exists():
         return []
 
-    if not is_untracked(root, JOURNAL_RELATIVE_PATH):
+    untracked = is_untracked(root, JOURNAL_RELATIVE_PATH)
+    if untracked is None:
+        raise _journal_error(
+            "cannot be checked, because Git gave no answer. If it is yours, make "
+            "sure that git status works here and try again"
+        )
+    if not untracked:
         raise _journal_error(
             "may come from someone else, because Git does not list it as untracked. "
             f"If it is yours, run git rm --cached {JOURNAL_RELATIVE_PATH.as_posix()} "

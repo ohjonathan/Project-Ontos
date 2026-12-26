@@ -1,5 +1,6 @@
 """Native scaffold command implementation."""
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -220,8 +221,13 @@ def _scaffold_file_with_failure(
         return False, None, ScaffoldFailure(str(exc), ExitCode.INTERNAL)
 
 
-def _choose_ids(root: Path, untagged: List[Path]) -> Dict[Path, str]:
-    """Choose an ID for every file that no other document in the project has."""
+def _choose_ids(
+    root: Path, untagged: List[Path]
+) -> Tuple[Dict[Path, str], List[ScaffoldFailure]]:
+    """Choose an ID for every file that no other document in the project has.
+
+    Leaves out files whose new ID would take away the one another file has now.
+    """
     config = load_project_config(repo_root=root)
     everything = load_all_documents(root, config)
     shown = load_all_documents(
@@ -245,10 +251,25 @@ def _choose_ids(root: Path, untagged: List[Path]) -> Dict[Path, str]:
     }
     new_ids = generate_unique_ids(relative.values(), taken={*everything, *used})
     ids.update((path, new_ids[relative[path]]) for path in relative)
-    lost = lost_file_name_id(shown, ids)
-    if lost:
-        raise ValueError(f"{lost} Scaffold the files with that name in one run.")
-    return ids
+    failures = []
+    while True:
+        lost = lost_file_name_id(shown, ids)
+        if lost is None:
+            return ids, failures
+        path, lost_id, reason = lost
+        reason = reason.replace(f"{root}{os.sep}", "")
+        same_name = [other for other in ids if other.stem == path.stem]
+        if not same_name:
+            raise ValueError(reason)
+        for other in same_name:
+            del ids[other]
+        failures.append(
+            ScaffoldFailure(
+                f"{reason} Files with that name were left as they are. Scaffold them "
+                f"in one run, or add `id: {lost_id}` to its header.",
+                ExitCode.USAGE,
+            )
+        )
 
 
 def _stop(
@@ -322,13 +343,13 @@ def _run_scaffold_command(options: ScaffoldOptions) -> Tuple[int, str]:
     # 2. Process each file
     try:
         ctx = SessionContext.from_repo(root)
-        ids = _choose_ids(root.resolve(), untagged)
+        ids, clashes = _choose_ids(root.resolve(), untagged)
     except Exception as exc:
         return _stop(options, output, exc)
     changed: List[Path] = []
-    failures: List[ScaffoldFailure] = list(discovery_failures)
+    failures: List[ScaffoldFailure] = [*discovery_failures, *clashes]
 
-    for path in untagged:
+    for path in ids:
         try:
             rel_path = path.relative_to(root)
         except ValueError:

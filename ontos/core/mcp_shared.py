@@ -178,9 +178,13 @@ def get_client_contract(client: str) -> MCPClientContract:
 def resolve_ontos_launcher() -> Tuple[str, List[str]]:
     """Resolve the preferred Ontos launcher for external MCP clients."""
     ontos_path = shutil.which("ontos")
-    if ontos_path and os.path.isabs(ontos_path):
+    if ontos_path and not os.path.isabs(ontos_path):
+        # Found through the current folder. Use the one next to this Python instead.
+        ontos_path = shutil.which("ontos", path=os.path.dirname(sys.executable))
+    if ontos_path:
         return str(Path(ontos_path).resolve()), []
-    return str(Path(sys.executable).resolve()), ["-m", "ontos"]
+    # Following the link of a virtual environment would lose its packages.
+    return os.path.abspath(sys.executable), ["-m", "ontos"]
 
 
 def is_ontos_managed_launcher(command: str, args: List[str]) -> bool:

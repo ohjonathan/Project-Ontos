@@ -542,3 +542,17 @@ def test_journal_cannot_choose_the_permissions_of_a_file(tmp_path: Path, mode: i
 
     assert recover_rename_transaction(tmp_path) == [doc]
     assert doc.stat().st_mode & 0o777 == 0o640
+
+
+def test_recovery_says_when_git_gives_no_answer(tmp_path, monkeypatch):
+    journal = tmp_path / JOURNAL_RELATIVE_PATH
+    journal.parent.mkdir(parents=True)
+    journal.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("PATH", str(tmp_path))  # no git here
+
+    with pytest.raises(OntosUserError) as caught:
+        recover_rename_transaction(tmp_path)
+
+    assert "Git gave no answer" in str(caught.value)
+    assert "git rm" not in str(caught.value)
+    assert journal.exists()

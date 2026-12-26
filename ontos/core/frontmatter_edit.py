@@ -31,7 +31,8 @@ _TOP_LEVEL_FIELD_RE = re.compile(
 )
 # The first lines of a YAML or TOML header.
 _HEADER_START_RE = re.compile(
-    r"---[ \t]*\r?\n[\w-]+[ \t]*:(?:\s|$)|\+\+\+[ \t]*\r?\n[\w-]+[ \t]*="
+    r"""---[ \t]*\r?\n(?:[ \t]*\#.*\n)*(["']?)[\w-]+\1[ \t]*:(?:\s|$)"""
+    r"|\+\+\+[ \t]*\r?\n"
 )
 
 

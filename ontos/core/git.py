@@ -68,8 +68,12 @@ def is_workspace_clean(
     return True, None
 
 
-def is_untracked(root: Path, relative: Path, *, timeout: float = 10.0) -> bool:
+def is_untracked(
+    root: Path, relative: Path, *, timeout: float = 10.0
+) -> Optional[bool]:
     """Whether Git lists this file as untracked, so that no commit brought it.
+
+    ``None`` if Git gives no answer.
 
     ``icase`` makes Git compare the names on disk. Otherwise a tracked ``.ONTOS``
     would pass where upper and lower case are the same.
@@ -83,8 +87,8 @@ def is_untracked(root: Path, relative: Path, *, timeout: float = 10.0) -> bool:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return False
-    return result.returncode == 0 and bool(result.stdout.strip())
+        return None
+    return bool(result.stdout.strip()) if result.returncode == 0 else None
 
 
 def find_hooks_folder(root: Path, *, timeout: float = 5.0) -> Tuple[Path, bool]:

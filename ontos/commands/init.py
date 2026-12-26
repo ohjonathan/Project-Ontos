@@ -181,7 +181,7 @@ def _prompt_scaffold(project_root: Path, config, options: InitOptions):
     return selected_paths
 
 
-def _run_scaffold(project_root: Path, paths, *, quiet: bool = False) -> None:
+def _run_scaffold(project_root: Path, paths) -> None:
     """Run scaffold on given paths during init. Non-fatal on failure.
 
     Matches the non-fatal pattern of _generate_agents_file().
@@ -199,15 +199,14 @@ def _run_scaffold(project_root: Path, paths, *, quiet: bool = False) -> None:
         )
         exit_code, message = _run_scaffold_command(options)
 
-        if exit_code == 0 and not quiet:
+        if exit_code == 0:
             print("   Scaffold complete.", file=sys.stderr)
-        elif exit_code != 0 and not quiet:
+        else:
             print(f"Warning: Scaffold completed with errors: {message}", file=sys.stderr)
             for failure in options.runtime_failures:
                 print(f"   {failure.splitlines()[0]}", file=sys.stderr)
     except Exception as e:
-        if not quiet:
-            print(f"Warning: Could not run scaffold: {e}", file=sys.stderr)
+        print(f"Warning: Could not run scaffold: {e}", file=sys.stderr)
 
 
 def _run_init_command(options: InitOptions) -> Tuple[int, str]:
@@ -256,7 +255,7 @@ def _run_init_command(options: InitOptions) -> Tuple[int, str]:
 
     # 3. Detect legacy .ontos/scripts/
     legacy_path = project_root / ".ontos" / "scripts"
-    if legacy_path.exists() and not options.json_output:
+    if legacy_path.exists():
         print("Warning: Legacy .ontos/scripts/ detected. Consider migrating.", file=sys.stderr)
 
     # Track created items for cleanup on abort
@@ -282,21 +281,13 @@ def _run_init_command(options: InitOptions) -> Tuple[int, str]:
         # 5.5 Scaffold integration (optional, interactive)
         scaffold_paths = _prompt_scaffold(project_root, config, options)
         if scaffold_paths is not None:
-            _run_scaffold(
-                project_root,
-                scaffold_paths,
-                quiet=options.json_output,
-            )
+            _run_scaffold(project_root, scaffold_paths)
 
         # 6. Generate initial context map
         context_map_path = project_root / config.paths.context_map
         if not context_map_path.exists():
             created_paths.append(context_map_path)
-        _generate_initial_context_map(
-            project_root,
-            config,
-            quiet=options.json_output,
-        )
+        _generate_initial_context_map(project_root, config)
 
         # 7. Install hooks (with collision safety and consent)
         hooks_status = 0
@@ -330,7 +321,7 @@ def _run_init_command(options: InitOptions) -> Tuple[int, str]:
         return 130, "Aborted by user"  # Standard SIGINT exit code
 
     # 8. Auto-generate AGENTS.md (non-fatal on failure)
-    _generate_agents_file(project_root, quiet=options.json_output)
+    _generate_agents_file(project_root)
 
     # 9. Build success message
     msg = f"Initialized Ontos in {project_root}\n"
@@ -360,7 +351,7 @@ def _check_git_repo(project_root: Path) -> Optional[Tuple[int, str]]:
     return 2, "Not a git repository. Run 'git init' first."
 
 
-def _generate_initial_context_map(root: Path, config, *, quiet: bool = False) -> None:
+def _generate_initial_context_map(root: Path, config) -> None:
     """Generate initial context map by running the map command.
 
     Non-fatal on failure - creates placeholder if native command fails.
@@ -381,23 +372,22 @@ def _generate_initial_context_map(root: Path, config, *, quiet: bool = False) ->
             )
             exit_code = map_command(options)
 
-            if exit_code == 0 and not quiet:
+            if exit_code == 0:
                 print("   ✓ Context map generated", file=sys.stderr)
-            elif exit_code == 1 and not quiet:
+            elif exit_code == 1:
                 print(
-                    "   ⚠ Context map generated, but some documents have errors. "
+                    "Warning: Context map generated, but some documents have errors. "
                     "Run 'ontos map' to see them.",
                     file=sys.stderr,
                 )
-            elif exit_code != 0 and not quiet:
+            else:
                 print(f"Warning: Context map generation returned code {exit_code}", file=sys.stderr)
         finally:
             os.chdir(original_cwd)
 
     except Exception as e:
         # Fallback: create a minimal context map placeholder
-        if not quiet:
-            print(f"Warning: Could not generate context map: {e}", file=sys.stderr)
+        print(f"Warning: Could not generate context map: {e}", file=sys.stderr)
         try:
             context_map_path = root / config.paths.context_map
             if not context_map_path.exists():
@@ -415,7 +405,7 @@ def _generate_initial_context_map(root: Path, config, *, quiet: bool = False) ->
                 )
 
 
-def _generate_agents_file(root: Path, *, quiet: bool = False) -> None:
+def _generate_agents_file(root: Path) -> None:
     """Create AGENTS.md, or add the Ontos block to an existing one.
 
     A failure here does not fail init.
@@ -428,12 +418,10 @@ def _generate_agents_file(root: Path, *, quiet: bool = False) -> None:
             output_path=root / "AGENTS.md",
         )
 
-        if not quiet:
-            prefix = "   ✓ " if exit_code == 0 else "Warning: "
-            print(prefix + message, file=sys.stderr)
+        prefix = "   ✓ " if exit_code == 0 else "Warning: "
+        print(prefix + message, file=sys.stderr)
     except Exception as e:
-        if not quiet:
-            print(f"Warning: Could not generate AGENTS.md: {e}", file=sys.stderr)
+        print(f"Warning: Could not generate AGENTS.md: {e}", file=sys.stderr)
 
 
 def _install_hooks(hooks_dir: Path, options: InitOptions) -> int:

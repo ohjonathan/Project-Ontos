@@ -47,7 +47,7 @@ REASON_ANCHOR_ALIAS = "anchor_or_alias"
 REASON_NESTED_INLINE = "nested_inline_collection"
 REASON_UNPATCHABLE_FORMAT = "unpatchable_field_format"
 
-POST_APPLY_WARNING = "Derived artifacts may be stale. Run `ontos map` and `ontos agents` to regenerate."
+POST_APPLY_WARNING = "Derived artifacts may be stale. Run `ontos map` to regenerate."
 
 
 @dataclass
@@ -513,9 +513,10 @@ def build_rename_plan(
 
     lost = lost_file_name_id(docs, {old_docs[0].filepath: new_id})
     if lost:
+        _, lost_id, reason = lost
         return None, RenameError(
             code="file_name_id_lost",
-            message=f"{lost} Give it an id with `ontos scaffold` first.",
+            message=f"{reason} Add `id: {lost_id}` to its header first.",
         )
 
     if load_issues is not None:

@@ -192,7 +192,7 @@ Scaffold and retrofit are dry-run-first:
 ```bash
 ontos scaffold
 ontos scaffold docs/feature.md --apply
-ontos stub --goal "Describe the payment flow" --type product
+ontos stub --goal "Describe the payment flow" --type product --id payment_flow
 ontos stub --goal "Describe the API" --type atom --output docs/atom/api.md
 ontos promote --check
 ontos promote docs/feature.md

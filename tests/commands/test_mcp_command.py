@@ -73,7 +73,7 @@ def _python_launcher_entry(workspace: Path, *, write_enabled: bool = False) -> d
     args = ["-m", "ontos", "serve", "--workspace", str(workspace.resolve())]
     if not write_enabled:
         args.append("--read-only")
-    return {"command": str(Path(sys.executable).resolve()), "args": args}
+    return {"command": os.path.abspath(sys.executable), "args": args}
 
 
 def test_mcp_install_creates_antigravity_config_with_read_only_default(tmp_path: Path) -> None:
@@ -165,7 +165,7 @@ def test_mcp_install_falls_back_to_python_module_when_ontos_not_on_path(tmp_path
     config_path = home / ".gemini" / "antigravity" / "mcp_config.json"
     payload = json.loads(config_path.read_text(encoding="utf-8"))
     entry = payload["mcpServers"]["ontos"]
-    assert entry["command"] == str(Path(sys.executable).resolve())
+    assert entry["command"] == os.path.abspath(sys.executable)
     assert entry["args"][:3] == ["-m", "ontos", "serve"]
 
 
@@ -395,7 +395,7 @@ def test_mcp_install_cursor_updates_user_added_fields_when_entry_changes(tmp_pat
         {
             "mcpServers": {
                 "ontos": {
-                    "command": str(Path(sys.executable).resolve()),
+                    "command": os.path.abspath(sys.executable),
                     "args": ["-m", "ontos", "serve", "--workspace", str(workspace.resolve())],
                     "env": {"PERSIST": "yes"},
                 }
@@ -899,3 +899,29 @@ def test_mcp_install_symlink_outside_scope_rejected(tmp_path: Path) -> None:
     assert envelope["message"]
     assert "outside expected scope" in envelope["message"]
     assert outside_config.read_text(encoding="utf-8") == before
+
+
+def test_a_relative_path_entry_keeps_the_command_next_to_this_python(tmp_path, monkeypatch):
+    from ontos.core.mcp_shared import resolve_ontos_launcher
+
+    folder = tmp_path / ".venv" / "bin"
+    folder.mkdir(parents=True)
+    for name in ("python", "ontos"):
+        (folder / name).write_text("#!/bin/sh\n")
+        (folder / name).chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.path.join(".venv", "bin"))
+    monkeypatch.setattr(sys, "executable", str(folder / "python"))
+
+    assert resolve_ontos_launcher() == (str((folder / "ontos").resolve()), [])
+
+
+def test_the_fallback_keeps_the_link_to_the_venv_python(tmp_path, monkeypatch):
+    from ontos.core.mcp_shared import resolve_ontos_launcher
+
+    link = tmp_path / "python"
+    link.symlink_to(sys.executable)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "executable", str(link))
+
+    assert resolve_ontos_launcher() == (str(link), ["-m", "ontos"])

@@ -43,7 +43,7 @@ header. Two rare cases remain; see "Known limits" below.
 - **MCP usage logging** only writes to `~/.config/ontos/usage.jsonl` or to a
   `.jsonl` file inside the project. The path is a project setting, so a project
   could make it add lines to any file you can write. If yours points elsewhere,
-  move it into the project or remove the setting.
+  remove the setting.
 - **Ontos stays in the project** — a setting or a link in the project can no
   longer make it write to a file elsewhere, or into `.git`. For example, `map`
   and `activate` stop if `Ontos_Context_Map.md` is a link to such a file, and
@@ -52,8 +52,8 @@ header. Two rare cases remain; see "Known limits" below.
 - **The context map only replaces a context map** — `map`, `activate`, `init`
   and `maintain` stop if the file at that place is one that Ontos did not
   generate, such as notes of your own or a link to your `AGENTS.md`.
-- **`ontos stub`** refuses to replace an existing file, or to use an ID that
-  another document has.
+- **`ontos stub --output`** refuses to replace an existing file, or to use an ID
+  that another document has.
 - **`ontos map` always writes the map** — one broken header or duplicate ID used
   to stop it. It now writes the documents that load, lists the others under
   "Skipped Files", and still exits 1. `ontos activate` writes the same map and
@@ -79,10 +79,11 @@ header. Two rare cases remain; see "Known limits" below.
 - **Nested archives stay out of the map (#181)** — a skip pattern such as the
   default `archive/*` now covers the whole folder, not only the files directly
   inside it. `docs/archive/logs/`, where `ontos consolidate` puts old logs, is
-  no longer scanned back in. Expect lower document counts if you have one. A
-  reference to a document in such a folder is now reported as broken, so `map`,
-  `doctor`, `activate` and `link-check` can start to exit 1: remove the
-  reference, or change `skip_patterns`. `ontos rename` leaves those files alone.
+  no longer scanned back in. Nor is a file there that a link leads to. Expect
+  lower document counts if you have one. A reference to a document in such a
+  folder is now reported as broken, so `map`, `doctor`, `activate` and
+  `link-check` can start to exit 1: remove the reference, or change
+  `skip_patterns`. `ontos rename` leaves those files alone.
 - **`ontos promote` and `ontos schema-migrate`** follow `skip_patterns` when you
   do not name a file or folder.
 - **`ontos scaffold` leaves more alone** — it follows `skip_patterns`, and
@@ -125,6 +126,8 @@ header. Two rare cases remain; see "Known limits" below.
   also resets `.ontos.toml` and saves the old one as `.bak`.
 - **`ontos doctor`** reports a rename that was interrupted.
 - **`ontos promote --check`** failed if a document had no `id`.
+- **`ontos init --json`** lists what went wrong with `AGENTS.md`, hooks,
+  documents and the map under `warnings`.
 - **`ontos export data`** and MCP `export_graph` no longer fail on a date in a
   header.
 - **`ontos scaffold` keeps existing headers** — a document with a header but no

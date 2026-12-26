@@ -147,3 +147,25 @@ def test_doctor_reports_an_interrupted_rename(tmp_path, monkeypatch):
     assert "interrupted_rename" not in [check.name for check in before.checks]
     assert [check.status for check in after.checks if check.name == "interrupted_rename"] == ["warning"]
     assert after.warnings == before.warnings + 1
+
+
+@pytest.mark.parametrize("problem", ["open fence", "half a block", "broken document"])
+def test_init_json_lists_what_went_wrong(git_repo, monkeypatch, capsys, problem):
+    if problem == "broken document":
+        (git_repo / "docs").mkdir()
+        (git_repo / "docs" / "bad.md").write_text("---\ntitle: [a\n---\n")
+    else:
+        text = "```\nopen\n" if problem == "open fence" else "<!-- ontos:start -->\nold\n"
+        (git_repo / "AGENTS.md").write_text(text)
+    monkeypatch.chdir(git_repo)
+    monkeypatch.setattr("sys.argv", ["ontos", "init", "--json", "--scaffold"])
+
+    main()
+
+    warnings = " ".join(json.loads(capsys.readouterr().out)["warnings"])
+    expected = {
+        "open fence": "never closed",
+        "half a block": "markers are incomplete",
+        "broken document": "Scaffold completed with errors",
+    }
+    assert expected[problem] in warnings

@@ -390,9 +390,7 @@ def _task_consolidate_logs(ctx: MaintainContext) -> TaskResult:
     description="Regenerate Ontos context map",
 )
 def _task_regenerate_map(ctx: MaintainContext) -> TaskResult:
-    if not ctx.options.changes_files:
-        return _ok("Would run `ontos map`.")
-
+    from ontos.commands.doctor import check_context_map
     from ontos.commands.map import MapOptions, map_command, map_path_problem
 
     problem = map_path_problem(
@@ -400,6 +398,12 @@ def _task_regenerate_map(ctx: MaintainContext) -> TaskResult:
     )
     if problem:
         return _fail(problem)
+    if not ctx.options.changes_files:
+        current = check_context_map(ctx.repo_root).status == "success"
+        return _ok(
+            "Would run `ontos map`.",
+            changes=[] if current else [ctx.config.paths.context_map],
+        )
     exit_code = map_command(
         MapOptions(
             quiet=True,

@@ -129,20 +129,22 @@ def _update(
     state = _classify(text)
     if state is InstructionFileState.CURRENT:
         return 0, f"Unchanged {path}"
-    if state is InstructionFileState.DAMAGED:
-        return 2, (
-            f"{path}: the Ontos block markers are incomplete, repeated, or in a code "
-            "block that is never closed. Repair them, or delete the whole Ontos "
-            "block, then run the command again. Nothing was changed."
-        )
     if state is InstructionFileState.UNCONNECTED and not connect:
         return 0, f"Left {path} unchanged: it has no Ontos block"
     open_code = find_code_blocks(text)[1]
-    if state is InstructionFileState.UNCONNECTED and open_code is not None:
+    if open_code is not None and state in (
+        InstructionFileState.UNCONNECTED, InstructionFileState.DAMAGED
+    ):
         line = text.count("\n", 0, open_code) + 1
         return 2, (
             f"{path}: the code block that starts on line {line} is never closed. "
             "Close it, then run the command again. Nothing was changed."
+        )
+    if state is InstructionFileState.DAMAGED:
+        return 2, (
+            f"{path}: the Ontos block markers are incomplete or repeated. Repair "
+            "them, or delete the whole Ontos block, then run the command again. "
+            "Nothing was changed."
         )
     if not os.access(target, os.W_OK):
         return 5, f"{path} is read-only. Nothing was changed."
@@ -280,6 +282,9 @@ def _classify(text: str) -> InstructionFileState:
         start, end = blocks[0]
         if text[start:end].replace("\r\n", "\n") == INSTRUCTION_BLOCK:
             return InstructionFileState.CURRENT
+        open_code = find_code_blocks(text)[1]
+        if open_code is not None and open_code < start:
+            return InstructionFileState.DAMAGED  # it may be an example
         return InstructionFileState.OUTDATED
     if old_instruction_files.is_generated_file(text):
         return InstructionFileState.GENERATED
@@ -289,7 +294,7 @@ def _classify(text: str) -> InstructionFileState:
 def _find_blocks(text: str) -> Tuple[List[Tuple[int, int]], bool]:
     """Locate the Ontos blocks, and say whether a marker is out of place."""
     # Markers in a code block are an example.
-    code_blocks, open_code = find_code_blocks(text)
+    code_blocks, _ = find_code_blocks(text)
 
     def find(pattern: re.Pattern) -> List[re.Match]:
         return [
@@ -302,9 +307,7 @@ def _find_blocks(text: str) -> Tuple[List[Tuple[int, int]], bool]:
     markers = sorted([*starts, *find(_BLOCK_END_RE)], key=lambda m: m.start())
     blocks = []
     opened = None
-    has_loose_marker = (
-        open_code is not None and bool(markers) and markers[-1].start() > open_code
-    )
+    has_loose_marker = False
     for marker in markers:
         if marker in starts:
             has_loose_marker |= opened is not None
