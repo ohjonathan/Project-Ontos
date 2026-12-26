@@ -5,9 +5,11 @@ from __future__ import annotations
 import os
 import stat
 import sys
+import time
 
 import pytest
 
+from ontos.core import instruction_artifacts
 from ontos.core.instruction_artifacts import (
     InstructionFileState,
     generate_agents_files,
@@ -409,3 +411,112 @@ def test_options_still_accept_force():
     assert AgentsOptions(None, True, "cursor").format == "cursor"
     assert ExportOptions(None, True).output_path is None
     assert ExportClaudeOptions(None, True, True).quiet is True
+
+
+@pytest.mark.parametrize("lines", [11, 5000])
+def test_an_open_code_fence_in_a_list_is_read_quickly(tmp_path, lines):
+    path = _write(tmp_path / "AGENTS.md", "- ```\n" + "    x\n" * lines)
+    started = time.perf_counter()
+    assert inspect_instruction_file(path) is InstructionFileState.UNCONNECTED
+    assert time.perf_counter() - started < 0.5
+
+
+@pytest.mark.parametrize("opening", ["~~~md `example`", "```md\nas ```~~~ or ``\n```~~~"])
+def test_only_the_same_fence_closes_an_example(tmp_path, opening):
+    start = INSTRUCTION_BLOCK.splitlines()[0]
+    example = f"{opening}\n{start}\nOur own words.\n{BLOCK_END}\n{opening[:3]}\n"
+    path = _write(tmp_path / "AGENTS.md", example)
+
+    assert _update(path, connect=False)[0] == 0
+    assert _read(path) == example
+
+
+def test_an_example_in_a_code_fence_that_is_never_closed_stops_the_update(tmp_path):
+    start = INSTRUCTION_BLOCK.splitlines()[0]
+    text = f"# Mine\n\n```md\n{start}\nOur own words.\n{BLOCK_END}\n"
+    path = _write(tmp_path / "AGENTS.md", text)
+
+    code, message = _update(path)
+
+    assert code == 2
+    assert "never closed" in message
+    assert _read(path) == text
+
+
+def test_no_block_is_added_inside_an_open_code_fence(tmp_path):
+    path = _write(tmp_path / "AGENTS.md", "# Mine\n\n```\nnpm test\n")
+
+    code, message = _update(path)
+
+    assert code == 2
+    assert "line 3 is never closed" in message
+    assert _read(path) == "# Mine\n\n```\nnpm test\n"
+    assert _update(path, connect=False)[0] == 0
+
+
+@pytest.mark.parametrize(
+    "text", [None, HAND_WRITTEN, f"{OLD_START}\nold\n{BLOCK_END}\n", GENERATED_AGENTS]
+)
+def test_text_that_is_saved_during_the_update_is_kept(tmp_path, monkeypatch, text):
+    path = tmp_path / "AGENTS.md"
+    if text is not None:
+        _write(path, text)
+    replace = instruction_artifacts._replace_file
+
+    def save_first(target, *args):
+        _write(path, "saved in the editor\n")
+        replace(target, *args)
+
+    monkeypatch.setattr(instruction_artifacts, "_replace_file", save_first)
+    code, message = _update(path)
+
+    assert code == 2
+    assert "changed" in message
+    assert _read(path) == "saved in the editor\n"
+    assert not list(tmp_path.glob(".*"))
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hard link", "unreadable"])
+def test_a_backup_is_a_file_of_its_own(tmp_path, kind):
+    path = _write(tmp_path / "AGENTS.md", GENERATED_AGENTS)
+    taken = tmp_path / "AGENTS.md.bak"
+    try:
+        if kind == "symlink":
+            taken.symlink_to(path.name)
+        elif kind == "hard link":
+            os.link(path, taken)
+        else:
+            _write(taken, "mine").chmod(0)
+    except OSError:
+        pytest.skip("links are not available")
+
+    assert _update(path)[0] == 0
+    assert _read(tmp_path / "AGENTS.md.bak.1") == GENERATED_AGENTS
+
+
+def test_claude_file_outside_a_git_project_stays_in_its_folder(tmp_path):
+    project = tmp_path / "project"
+    (project / ".ontos").mkdir(parents=True)
+    other = _write(tmp_path / "other.md", "mine\n")
+    try:
+        (project / "CLAUDE.md").symlink_to(other)
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+    assert generate_claude_file(repo_root=project)[0] == 2
+    assert _read(other) == "mine\n"
+
+
+def test_a_hand_written_claude_file_that_mentions_ontos_is_not_converted(tmp_path):
+    text = GENERATED_CLAUDE.split("## Claude Notes")[0] + (
+        "Ask before you deploy.\n\n## Ontos Activation\nRun `ontos activate` first.\n"
+    )
+    path = _write(tmp_path / "CLAUDE.md", text)
+    assert inspect_instruction_file(path) is InstructionFileState.UNCONNECTED
+
+
+def test_conversion_keeps_code_blocks_whole(tmp_path):
+    example = "## Our notes\n\n```md\n# AGENTS.md\n## Quick Reference\n- \"ontos\"\n```\n\nEnd."
+    path = _write(tmp_path / "AGENTS.md", f"{GENERATED_AGENTS}\n{example}\n")
+    _update(path)
+    assert example in _read(path)

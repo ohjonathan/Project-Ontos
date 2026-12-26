@@ -8,6 +8,8 @@ block. It can be deleted once those versions are no longer in use.
 import re
 from typing import List
 
+from ontos.core.body_refs import find_code_blocks
+
 CUSTOM_OPEN = "<!-- USER CUSTOM -->"
 CUSTOM_CLOSE = "<!-- /USER CUSTOM -->"
 _CUSTOM_PLACEHOLDER = (
@@ -146,12 +148,15 @@ def is_generated_file(text: str) -> bool:
     opening = [line for line in lines if line][:5]
     if not opening or opening[0] not in _TITLES:
         return False
-    for line in opening[1:]:
+    for number, line in enumerate(opening[1:], start=1):
         if _GENERATED_ON_RE.fullmatch(line):
             return True
         if line == _SUMMARY and opening[0] == "# CLAUDE.md":
             # CLAUDE.md never carried a version line.
-            return "## Ontos Activation" in lines
+            following = opening[number + 1:number + 2]
+            return "## Ontos Activation" in lines and (
+                bool(following) and following[0] in _WRITTEN_BY_ONTOS
+            )
         if line not in _WRITTEN_BY_ONTOS:
             return False
     return False
@@ -174,8 +179,15 @@ def user_text(text: str) -> str:
     kept: List[str] = []
     own_section = False  # below a heading the user added
     previous_kept = False
-    for line in text.splitlines():
+    code_blocks = find_code_blocks(text)[0]  # Ontos wrote none
+    offset = 0
+    for line in text.split("\n"):
+        in_code = any(start <= offset < end for start, end in code_blocks)
+        offset += len(line) + 1
         content = line.strip()
+        if in_code:
+            kept.append(line)
+            continue
         if re.match(r"#{1,6} ", line):
             own_section = content not in _WRITTEN_BY_ONTOS
         if own_section:

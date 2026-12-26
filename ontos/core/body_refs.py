@@ -268,6 +268,43 @@ def _build_context(line_texts: Sequence[str], line_index: int, context_lines: in
     return before, after
 
 
+_LIST_ITEM_RE = re.compile(r"[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)+")
+
+
+def find_code_blocks(text: str) -> Tuple[List[Tuple[int, int]], Optional[int]]:
+    """Return the spans of all fenced code blocks, and where an open one starts.
+
+    A code block in a list item ends with that item, so it is never open.
+    """
+    blocks: List[Tuple[int, int]] = []
+    opened = None
+    in_item = False
+    offset = 0
+    for line in text.split("\n"):
+        start = offset
+        offset += len(line) + 1
+        line = line.rstrip()
+        if not line:
+            continue
+        indented = line[0] in " \t"
+        if opened and opened[3] and not indented:
+            opened = None
+        if opened:
+            closer = line.lstrip() if opened[3] else line
+            if _is_fence_closer(closer, opened[1], opened[2]):
+                blocks.append((opened[0], offset))
+                opened = None
+            continue
+        item = _LIST_ITEM_RE.match(line)
+        in_item = bool(item) or (in_item and indented)
+        if item:
+            line = line[item.end():]
+        fence = _detect_fence_opener(line.lstrip() if in_item else line)
+        if fence:
+            opened = (start, *fence, in_item)
+    return blocks, opened[0] if opened and not opened[3] else None
+
+
 def _detect_fence_opener(line_text: str) -> Optional[Tuple[str, int]]:
     # CommonMark fenced blocks may be indented by at most three spaces.  A
     # tab or four-space indent belongs to an indented-code/prose context.
