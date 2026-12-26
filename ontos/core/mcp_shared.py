@@ -224,7 +224,7 @@ def is_ontos_managed_serve_argv(command: str, args: List[str], workspace_root: P
         return False
     # The folder of a Python decides which packages it loads, also behind a link.
     # Earlier versions wrote the path with links followed.
-    if prefix and os.path.dirname(os.path.abspath(command)) not in (
+    if prefix and os.path.dirname(os.path.abspath(shutil.which(command) or command)) not in (
         os.path.dirname(expected_command), os.path.dirname(resolved_expected)
     ):
         return False

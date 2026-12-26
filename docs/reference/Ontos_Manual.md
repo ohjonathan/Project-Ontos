@@ -463,8 +463,9 @@ ontos rename old_id new_id --apply
 
 The plan covers the defining frontmatter plus frontmatter and body references.
 Files keep their names, and so do links to them, such as `[guide](old_id.md)`.
-Everywhere else in the text the old ID is replaced, also where it is an ordinary
-word such as `design`, so read the preview before you use `--apply`.
+In the rest of the text the old ID is replaced too, also where it is an ordinary
+word such as `design`, so read the preview before you use `--apply`. An ID in
+code, or written like `**old_id**` or `"old_id"`, stays as it is.
 Apply uses the workspace lock, safe transaction writes, and a durable recovery
 journal under `.ontos/transactions/`. It refuses unsafe or ambiguous state
 rather than applying a partial rename. If a rename is interrupted, the next one

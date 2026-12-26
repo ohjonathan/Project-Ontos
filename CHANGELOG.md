@@ -128,8 +128,9 @@ header. A few cases remain; see "Known limits" below.
 - **`ontos doctor`** reports a rename that was interrupted.
 - **Windows** — folder names with letters such as `é` no longer make `ontos
   init`, `agents` or `log` write to a wrong folder or stop. `.ontosignore` and
-  the map are always read as UTF-8. Output to a pipe or file is UTF-8 on every
-  system; it used to stop some commands with exit 5.
+  the map are always read as UTF-8. An `.ontosignore` that is not UTF-8 stops
+  the command with exit 2; its patterns could be missed before. Output to a pipe
+  or file is UTF-8 on every system; it used to stop some commands with exit 5.
 - **`ontos doctor` and `ontos mcp`** no longer take an `ontos.exe`, or a Python
   that comes with the project, for the installed Ontos.
 - **`ontos promote --check`** failed if a document had no `id`.

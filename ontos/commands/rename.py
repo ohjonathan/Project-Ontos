@@ -834,23 +834,23 @@ def _build_file_plan(*, path: Path, old_id: str, new_id: str) -> Optional[FilePl
             if match.rewritable
             else match.raw_match
         )
-        if match.rewritable and replacement == match.raw_match:
-            continue
+        rewritable = match.rewritable and replacement != match.raw_match
         body_edits.append(
             BodyEdit(
                 line=body_base_line + match.line,
                 zone=match.zone.value,
                 match_type=match.match_type.value,
-                rewritable=match.rewritable,
+                rewritable=rewritable,
                 old=match.raw_match,
                 new=replacement,
                 context_before=match.context_before,
                 context_line=match.line_text,
                 context_after=match.context_after,
-                skip_reason=match.skip_reason,
+                skip_reason=match.skip_reason
+                or (None if rewritable else "a link to a file, which keeps its name"),
             )
         )
-        if match.rewritable:
+        if rewritable:
             replacements.append((match.abs_start, match.abs_end, replacement))
 
     new_body = body_text
@@ -1335,7 +1335,7 @@ def _emit_dry_run(options: RenameOptions, plan: RenamePlan) -> None:
     print(f"  Planned file edits: {plan.summary.planned_files}")
     print(f"  Frontmatter edits: {plan.summary.frontmatter_edits}")
     print(f"  Body edits (rewritable): {plan.summary.body_edits}")
-    print(f"  Body sightings skipped (code zones): {plan.summary.skipped_zone_sightings}")
+    print(f"  Body sightings skipped: {plan.summary.skipped_zone_sightings}")
     if plan.summary.warnings:
         print(f"  Warnings: {plan.summary.warnings}")
     print()

@@ -962,3 +962,22 @@ def test_a_python_in_the_project_is_not_the_launcher(tmp_path, monkeypatch):
     assert not managed(project / "python")
     assert managed(mine / "python") and managed(mine / "python3")
     assert managed((mine / "python").resolve())  # as written by 5.0.2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs links")
+def test_a_bare_python_is_found_through_path(tmp_path, monkeypatch):
+    from ontos.core import mcp_shared
+
+    mine, project = tmp_path / "mine", tmp_path / "project"
+    (project / "other").mkdir(parents=True)
+    mine.mkdir()
+    (mine / "python").symlink_to(sys.executable)
+    (project / "other" / "bin").symlink_to(mine)
+    monkeypatch.setenv("PATH", str(mine))
+    monkeypatch.setattr(sys, "executable", str(mine / "python"))
+    args = mcp_shared.build_ontos_stdio_entry(project)["args"]
+
+    assert mcp_shared.is_ontos_managed_serve_argv("python", args, project)
+    # Python reads other/pyvenv.cfg, next to the path as it is written.
+    linked = str(project / "other" / "bin" / "python")
+    assert not mcp_shared.is_ontos_managed_serve_argv(linked, args, project)

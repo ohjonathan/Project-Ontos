@@ -33,7 +33,7 @@ _TOP_LEVEL_FIELD_RE = re.compile(
 _HEADER_START_RE = re.compile(
     r"""---[ \t]*\r?\n(?:[ \t]*\#.*\n)*(["']?)[\w-]+\1[ \t]*:(?:\s|$)"""
     r"|\+\+\+[ \t]*\r?\n"
-    r"|\{[ \t]*\r?\n\s*\"[^\"\n]+\"[ \t]*:"
+    r"|\{\s*\"[^\"\n]+\"[ \t]*:"
 )
 
 

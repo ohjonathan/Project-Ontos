@@ -175,15 +175,15 @@ def _run_promote_command(options: PromoteOptions) -> Tuple[int, str]:
         files = [root / f if not f.is_absolute() else f for f in options.files]
     else:
         # Scan by configured scope.
+        from ontos.core.curation import load_ontosignore
         try:
             config = load_project_config(repo_root=root)
+            ignore_patterns = load_ontosignore(root)
         except ConfigError as exc:
             return 2, f"Config error: {exc}"
         except Exception as exc:
             return 5, f"Config error: {exc}"
         effective_scope = resolve_scan_scope(options.scope, config.scanning.default_scope)
-        from ontos.core.curation import load_ontosignore
-        ignore_patterns = load_ontosignore(root)
         files = collect_scoped_documents(
             root,
             config,

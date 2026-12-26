@@ -336,4 +336,40 @@ def test_rename_leaves_links_to_files(tmp_path):
 
     assert result.returncode == 0, result.stderr
     assert "design.md ->" not in preview.stdout
+    assert preview.stdout.count("a link to a file, which keeps its name") == 4
     assert home.read_text(encoding="utf-8") == f"{files}[e](plan#x) [f](<plan>) [[plan]]\n"
+
+
+def test_rename_does_not_count_a_file_that_it_leaves(tmp_path):
+    _init_repo(tmp_path)
+    docs = tmp_path / "docs"
+    _write_doc(docs / "design.md", "design")
+    (docs / "home.md").write_text("[a](design.md)\n", encoding="utf-8")
+    _init_git_repo(tmp_path)
+
+    preview = _run_ontos(tmp_path, "rename", "design", "plan")
+    result = _run_ontos(tmp_path, "rename", "design", "plan", "--apply")
+
+    assert "Planned file edits: 1" in preview.stdout
+    assert "(1 file(s) updated)" in result.stdout
+    assert (docs / "home.md").read_text(encoding="utf-8") == "[a](design.md)\n"
+
+
+@pytest.mark.parametrize("encoding, code", [("utf-8-sig", 0), ("utf-16", 2), ("cp1252", 2)])
+def test_ontosignore_saved_by_a_windows_editor(tmp_path, encoding, code):
+    _init_repo(tmp_path)
+    (tmp_path / "docs" / "priv\u00e9").mkdir(parents=True)
+    page = tmp_path / "docs" / "priv\u00e9" / "a.md"
+    page.write_text("# Mine\n", encoding="utf-8")
+    (tmp_path / ".ontosignore").write_bytes("priv\u00e9/*\n".encode(encoding))
+
+    result = _run_ontos(tmp_path, "scaffold", "--apply")
+
+    assert result.returncode == code, result.stderr
+    assert code == 0 or ".ontosignore is not UTF-8" in result.stdout + result.stderr
+    assert page.read_text(encoding="utf-8") == "# Mine\n"
+    if code:
+        for command in (["promote", "--check"], ["schema-migrate", "--check"]):
+            result = _run_ontos(tmp_path, *command)
+            assert result.returncode == code, command
+            assert ".ontosignore is not UTF-8" in result.stdout + result.stderr

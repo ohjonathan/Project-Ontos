@@ -18,6 +18,7 @@ import re
 import unicodedata
 
 
+from ontos.core.config import ConfigError
 from ontos.core.types import CurationLevel
 
 
@@ -513,8 +514,12 @@ def load_ontosignore(repo_root: Path) -> List[str]:
     if not ignore_file.exists():
         return []
     
+    try:
+        text = ignore_file.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{ignore_file} is not UTF-8. Save it as UTF-8.") from exc
     patterns = []
-    for line in ignore_file.read_text(encoding="utf-8").split('\n'):
+    for line in text.split('\n'):
         line = line.strip()
         if line and not line.startswith('#'):
             patterns.append(line)

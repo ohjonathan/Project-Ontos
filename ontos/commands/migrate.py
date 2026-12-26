@@ -72,6 +72,7 @@ def _run_migrate_command(options: MigrateOptions) -> Tuple[int, str]:
     from ontos.core.curation import load_ontosignore
     try:
         config = load_project_config(repo_root=root)
+        ignore_patterns = load_ontosignore(root)
     except ConfigError as exc:
         output.error(f"Config error: {exc}")
         return 2, f"Config error: {exc}"
@@ -79,7 +80,6 @@ def _run_migrate_command(options: MigrateOptions) -> Tuple[int, str]:
         output.error(f"Config error: {exc}")
         return 5, f"Config error: {exc}"
     effective_scope = resolve_scan_scope(options.scope, config.scanning.default_scope)
-    ignore_patterns = load_ontosignore(root)
     files = collect_scoped_documents(
         root,
         config,
